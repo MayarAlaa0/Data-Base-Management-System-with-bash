@@ -18,7 +18,7 @@ create_database() {
     echo
     IFS= read -r -p "Enter database name: " name || { echo; exit 0; }
 
-    validate_name "$name" || return
+    validate_name "$name" "Database" || return
     ensure_permission "$DB_ROOT" rwx || return
 
     # the name must not exist already (letter case is ignored)
@@ -72,7 +72,7 @@ drop_database() {
     echo
     IFS= read -r -p "Enter database name to drop: " name || { echo; exit 0; }
 
-    validate_name "$name" || return
+    validate_name "$name" "Database" || return
 
     # find the database (letter case is ignored: 'SCHOOL' finds 'school')
     existing=$(find "$DB_ROOT" -mindepth 1 -maxdepth 1 -type d -iname "$name" -printf '%f\n' | head -n 1)
@@ -120,7 +120,7 @@ connect_database() {
     echo
     IFS= read -r -p "Enter database name to connect to: " name || { echo; exit 0; }
 
-    validate_name "$name" || return
+    validate_name "$name" "Database" || return
 
     # find the database (letter case is ignored: 'SCHOOL' finds 'school')
     existing=$(find "$DB_ROOT" -mindepth 1 -maxdepth 1 -type d -iname "$name" -printf '%f\n' | head -n 1)
