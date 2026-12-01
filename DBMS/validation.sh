@@ -1,0 +1,145 @@
+#!/bin/bash
+# ==========================================================
+#  Shared rules and input checking
+#  Loaded by main.sh with "source". Used by databases.sh and tables.sh.
+#    validate_name     - naming rules (databases now, tables/columns later)
+#    read_menu_choice  - reads and checks a menu number
+#    ensure_permission - adds a missing permission and tells the user
+# ==========================================================
+
+MAX_NAME_LEN=64
+
+# MySQL 8.0 reserved words: not allowed as names
+RESERVED="
+    accessible add all alter analyze and as asc asensitive before between bigint binary blob
+    both by call cascade case change char character check collate column condition constraint
+    continue convert create cross cube cume_dist current_date current_time current_timestamp
+    current_user cursor database databases day_hour day_microsecond day_minute day_second dec
+    decimal declare default delayed delete dense_rank desc describe deterministic distinct
+    distinctrow div double drop dual each else elseif empty enclosed escaped except exists
+    exit explain false fetch first_value float float4 float8 for force foreign from fulltext
+    function generated get grant group grouping groups having high_priority hour_microsecond
+    hour_minute hour_second if ignore in index infile inner inout insensitive insert int int1
+    int2 int3 int4 int8 integer intersect interval into io_after_gtids io_before_gtids is
+    iterate join json_table key keys kill lag last_value lateral lead leading leave left like
+    limit linear lines load localtime localtimestamp lock long longblob longtext loop
+    low_priority master_bind master_ssl_verify_server_cert match maxvalue mediumblob mediumint
+    mediumtext middleint minute_microsecond minute_second mod modifies natural not
+    no_write_to_binlog nth_value ntile null numeric of on optimize optimizer_costs option
+    optionally or order out outer outfile over partition percent_rank precision primary
+    procedure purge range rank read reads read_write real recursive references regexp release
+    rename repeat replace require resignal restrict return revoke right rlike row rows
+    row_number schema schemas second_microsecond select sensitive separator set show signal
+    smallint spatial specific sql sqlexception sqlstate sqlwarning sql_big_result
+    sql_calc_found_rows sql_small_result ssl starting stored straight_join system table
+    terminated then tinyblob tinyint tinytext to trailing trigger true undo union unique
+    unlock unsigned update usage use using utc_date utc_time utc_timestamp values varbinary
+    varchar varcharacter varying virtual when where while window with write xor year_month
+    zerofill
+"
+
+
+# ---------- Name rules (used by Create and Drop) ----------
+# $1 = the name to check
+# Returns 0 if valid, or prints an error and returns 1
+validate_name() {
+    local name="$1" bad
+
+    # spaces and empty input
+    if [[ -z "$name" ]]; then
+        echo "Error: Database name cannot be empty."; return 1
+    elif [[ "$name" =~ ^[[:space:]]+$ ]]; then
+        echo "Error: Database name cannot be only spaces."; return 1
+    elif [[ "$name" =~ ^[[:space:]] ]]; then
+        echo "Error: Database name cannot start with a space."; return 1
+    elif [[ "$name" =~ [[:space:]]$ ]]; then
+        echo "Error: Database name cannot end with a space."; return 1
+    elif [[ "$name" =~ [[:space:]] ]]; then
+        echo "Error: Database name cannot contain spaces. Use '_' instead (e.g. my_database)."; return 1
+    fi
+
+    # length
+    if (( ${#name} > MAX_NAME_LEN )); then
+        echo "Error: Database name is too long (${#name} characters). Maximum is $MAX_NAME_LEN."; return 1
+    fi
+
+    # first character (must be a letter)
+    if [[ "$name" =~ ^[0-9]+$ ]]; then
+        echo "Error: Database name cannot be only numbers."; return 1
+    elif [[ "$name" =~ ^[0-9] ]]; then
+        echo "Error: Database name cannot start with a number ('${name:0:1}'). Start with a letter."; return 1
+    elif [[ ! "${name:0:1}" =~ ^[A-Za-z]$ ]]; then
+        echo "Error: Database name cannot start with '${name:0:1}'. Start with a letter."; return 1
+    fi
+
+    # allowed characters: English letters, numbers, '_' (list every bad character found)
+    bad=$(echo "$name" | grep -o '[^A-Za-z0-9_]' | sort -u | sed "s/.*/'&'/" | tr '\n' ' ')
+    if [[ -n "$bad" ]]; then
+        echo "Error: Invalid character(s): ${bad% }. Only English letters, numbers and '_' are allowed."; return 1
+    fi
+
+    # reserved MySQL keyword (any letter case)
+    if echo $RESERVED | tr ' ' '\n' | grep -qixF -- "$name"; then
+        echo "Error: '$name' is a reserved MySQL keyword and cannot be used as a database name."; return 1
+    fi
+
+    return 0
+}
+
+
+# ---------- Permissions ----------
+# $1 = path, $2 = needed permissions (any of: r w x)
+# If one is missing, adds it and tells the user.
+# Returns 1 (after printing an error) only if it cannot be added.
+ensure_permission() {
+    local path="$1" needed="$2" missing="" p i
+
+    for (( i = 0; i < ${#needed}; i++ )); do
+        p="${needed:i:1}"
+        test "-$p" "$path" || missing+="$p"
+    done
+
+    [[ -z "$missing" ]] && return 0
+
+    if chmod "u+$missing" -- "$path" 2>/dev/null; then
+        # check again: the permission must really work now
+        for (( i = 0; i < ${#missing}; i++ )); do
+            test "-${missing:i:1}" "$path" || break
+        done
+        if (( i == ${#missing} )); then
+            echo "Note: Permission was missing, so '$missing' permission was added for you on '$path'."
+            return 0
+        fi
+    fi
+
+    echo "Error: Could not add '$missing' permission on '$path' (you may not be its owner)."
+    return 1
+}
+
+
+# Reads a menu choice (1 to $1) into $choice.
+# Returns 1 (after printing an error) if the input is invalid.
+read_menu_choice() {
+    local max="$1" raw
+    IFS= read -r -p "Enter your choice [1-$max]: " raw || { echo; exit 0; }
+
+    if [[ -z "$raw" ]]; then
+        echo "Error: You didn't enter anything. Type a number from 1 to $max."
+    elif [[ "$raw" =~ ^[[:space:]]+$ ]]; then
+        echo "Error: Input cannot be only spaces. Type a number from 1 to $max."
+    elif [[ "$raw" =~ [[:space:]] ]]; then
+        echo "Error: Input cannot contain spaces. Type a single number from 1 to $max."
+    elif (( ${#raw} > 10 )); then
+        echo "Error: Input is too long. Type a single number from 1 to $max."
+    elif [[ ! "$raw" =~ ^[0-9]+$ ]]; then
+        echo "Error: '$raw' is not a valid choice. Use English digits only (1-$max), no letters or symbols."
+    elif [[ "$raw" =~ ^0[0-9]+$ ]]; then
+        echo "Error: '$raw' has leading zeros. Type the number plainly (e.g. 1)."
+    elif (( raw < 1 || raw > max )); then
+        echo "Error: '$raw' is out of range. Choose a number between 1 and $max."
+    else
+        choice="$raw"
+        return 0
+    fi
+    return 1
+}
