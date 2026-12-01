@@ -2,12 +2,16 @@
 # ==========================================================
 #  Shared rules and input checking
 #  Loaded by main.sh with "source". Used by databases.sh and tables.sh.
-#    validate_name     - naming rules (databases now, tables/columns later)
-#    read_menu_choice  - reads and checks a menu number
+#    validate_name     - naming rules for databases, tables and columns
+#    read_menu_choice  - reads and checks a number (menus and choices)
 #    ensure_permission - adds a missing permission and tells the user
 # ==========================================================
 
 MAX_NAME_LEN=64
+
+# Listed one by one: ranges like [A-Za-z] may also match letters such as 'é'
+LETTERS="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+DIGITS="0123456789"
 
 # MySQL 8.0 reserved words: not allowed as names
 RESERVED="
@@ -39,48 +43,49 @@ RESERVED="
 "
 
 
-# ---------- Name rules (used by Create and Drop) ----------
+# ---------- Name rules (databases, tables, columns) ----------
 # $1 = the name to check
+# $2 = what is being named: "Database", "Table" or "Column"
 # Returns 0 if valid, or prints an error and returns 1
 validate_name() {
-    local name="$1" bad
+    local name="$1" kind="$2" bad
 
     # spaces and empty input
     if [[ -z "$name" ]]; then
-        echo "Error: Database name cannot be empty."; return 1
+        echo "Error: $kind name cannot be empty."; return 1
     elif [[ "$name" =~ ^[[:space:]]+$ ]]; then
-        echo "Error: Database name cannot be only spaces."; return 1
+        echo "Error: $kind name cannot be only spaces."; return 1
     elif [[ "$name" =~ ^[[:space:]] ]]; then
-        echo "Error: Database name cannot start with a space."; return 1
+        echo "Error: $kind name cannot start with a space."; return 1
     elif [[ "$name" =~ [[:space:]]$ ]]; then
-        echo "Error: Database name cannot end with a space."; return 1
+        echo "Error: $kind name cannot end with a space."; return 1
     elif [[ "$name" =~ [[:space:]] ]]; then
-        echo "Error: Database name cannot contain spaces. Use '_' instead (e.g. my_database)."; return 1
+        echo "Error: $kind name cannot contain spaces. Use '_' instead (e.g. my_database)."; return 1
     fi
 
     # length
     if (( ${#name} > MAX_NAME_LEN )); then
-        echo "Error: Database name is too long (${#name} characters). Maximum is $MAX_NAME_LEN."; return 1
+        echo "Error: $kind name is too long (${#name} characters). Maximum is $MAX_NAME_LEN."; return 1
     fi
 
     # first character (must be a letter)
-    if [[ "$name" =~ ^[0-9]+$ ]]; then
-        echo "Error: Database name cannot be only numbers."; return 1
-    elif [[ "$name" =~ ^[0-9] ]]; then
-        echo "Error: Database name cannot start with a number ('${name:0:1}'). Start with a letter."; return 1
-    elif [[ ! "${name:0:1}" =~ ^[A-Za-z]$ ]]; then
-        echo "Error: Database name cannot start with '${name:0:1}'. Start with a letter."; return 1
+    if [[ "$name" =~ ^[$DIGITS]+$ ]]; then
+        echo "Error: $kind name cannot be only numbers."; return 1
+    elif [[ "$name" =~ ^[$DIGITS] ]]; then
+        echo "Error: $kind name cannot start with a number ('${name:0:1}'). Start with a letter."; return 1
+    elif [[ ! "${name:0:1}" =~ ^[$LETTERS]$ ]]; then
+        echo "Error: $kind name cannot start with '${name:0:1}'. Start with a letter."; return 1
     fi
 
     # allowed characters: English letters, numbers, '_' (list every bad character found)
-    bad=$(echo "$name" | grep -o '[^A-Za-z0-9_]' | sort -u | sed "s/.*/'&'/" | tr '\n' ' ')
+    bad=$(echo "$name" | grep -o "[^${LETTERS}${DIGITS}_]" | sort -u | sed "s/.*/'&'/" | tr '\n' ' ')
     if [[ -n "$bad" ]]; then
         echo "Error: Invalid character(s): ${bad% }. Only English letters, numbers and '_' are allowed."; return 1
     fi
 
     # reserved MySQL keyword (any letter case)
     if echo $RESERVED | tr ' ' '\n' | grep -qixF -- "$name"; then
-        echo "Error: '$name' is a reserved MySQL keyword and cannot be used as a database name."; return 1
+        echo "Error: '$name' is a reserved MySQL keyword and cannot be used as a ${kind,,} name."; return 1
     fi
 
     return 0
@@ -117,11 +122,13 @@ ensure_permission() {
 }
 
 
-# Reads a menu choice (1 to $1) into $choice.
+# Reads a number (1 to $1) into $choice.
+# $2 = the question to show (optional, default is the menu question)
 # Returns 1 (after printing an error) if the input is invalid.
 read_menu_choice() {
     local max="$1" raw
-    IFS= read -r -p "Enter your choice [1-$max]: " raw || { echo; exit 0; }
+    local prompt="${2:-Enter your choice [1-$max]: }"
+    IFS= read -r -p "$prompt" raw || { echo; exit 0; }
 
     if [[ -z "$raw" ]]; then
         echo "Error: You didn't enter anything. Type a number from 1 to $max."
@@ -131,9 +138,9 @@ read_menu_choice() {
         echo "Error: Input cannot contain spaces. Type a single number from 1 to $max."
     elif (( ${#raw} > 10 )); then
         echo "Error: Input is too long. Type a single number from 1 to $max."
-    elif [[ ! "$raw" =~ ^[0-9]+$ ]]; then
+    elif [[ ! "$raw" =~ ^[$DIGITS]+$ ]]; then
         echo "Error: '$raw' is not a valid choice. Use English digits only (1-$max), no letters or symbols."
-    elif [[ "$raw" =~ ^0[0-9]+$ ]]; then
+    elif [[ "$raw" =~ ^0[$DIGITS]+$ ]]; then
         echo "Error: '$raw' has leading zeros. Type the number plainly (e.g. 1)."
     elif (( raw < 1 || raw > max )); then
         echo "Error: '$raw' is out of range. Choose a number between 1 and $max."
@@ -143,3 +150,4 @@ read_menu_choice() {
     fi
     return 1
 }
+
