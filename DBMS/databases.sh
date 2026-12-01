@@ -3,8 +3,30 @@
 #  Database operations: Create / List / Connect / Drop
 #  Loaded by main.sh with "source", so it can use:
 #    DB_ROOT, current_db, validate_name, ensure_permission, MAX_NAME_LEN, database_menu
+#  Databases are listed in simple alphabetic order (A-Z, letter case ignored).
 #  Any error prints a message and returns to the Main Menu.
 # ==========================================================
+
+
+# Fills ORDERED_NAMES with the valid databases, in alphabetic order.
+# Ignored: hidden folders, symbolic links, files, folders with invalid names.
+load_databases() {
+    local d name old_nullglob
+    declare -gA VALID_NAMES=()
+    ORDERED_NAMES=()
+
+    old_nullglob=$(shopt -p nullglob)
+    shopt -s nullglob
+    for d in "$DB_ROOT"/*/; do            # '*' does not match hidden folders
+        d="${d%/}"; name="${d##*/}"
+        [[ -L "$d" || ! -d "$d" ]] && continue
+        validate_name "$name" "Database" >/dev/null 2>&1 || continue
+        VALID_NAMES["${name,,}"]="$name"
+    done
+    eval "$old_nullglob"
+
+    merge_order        # in validation.sh - sorts A-Z
+}
 
 
 # ---------- 1) Create Database ----------
@@ -39,46 +61,42 @@ create_database() {
 
 # ---------- 2) List Databases ----------
 list_databases() {
-    local dbs
-
     echo
     echo "=== Databases ==="
     ensure_permission "$DB_ROOT" rx || return
-    dbs=$(find "$DB_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+    load_databases
 
-    if [[ -z "$dbs" ]]; then
+    if (( ${#ORDERED_NAMES[@]} == 0 )); then
         echo "No databases found. Create one first (option 1)."
     else
-        echo "$dbs" | nl -w3 -s') '
-        echo "Total: $(echo "$dbs" | wc -l)"
+        print_names
     fi
+    echo
+    echo "Total: ${#ORDERED_NAMES[@]}"
 }
 
 
 # ---------- 4) Drop Database ----------
 drop_database() {
-    local dbs name existing answer
+    local name existing answer
 
     echo
     echo "=== Drop Database ==="
     ensure_permission "$DB_ROOT" rx || return
-    dbs=$(find "$DB_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+    load_databases
 
-    if [[ -z "$dbs" ]]; then
+    if (( ${#ORDERED_NAMES[@]} == 0 )); then
         echo "No databases to drop."; return
     fi
 
-    echo "$dbs" | nl -w3 -s') '
+    print_names
     echo
     IFS= read -r -p "Enter database name to drop: " name || { echo; exit 0; }
 
     validate_name "$name" "Database" || return
 
     # find the database (letter case is ignored: 'SCHOOL' finds 'school')
-    existing=$(find "$DB_ROOT" -mindepth 1 -maxdepth 1 -type d -iname "$name" -printf '%f\n' | head -n 1)
-    if [[ -z "$existing" ]]; then
-        echo "Error: Database '$name' does not exist."; return
-    fi
+    existing=$(find_listed_name "$name") || { echo "Error: Database '$name' does not exist."; return; }
 
     # ask for confirmation
     IFS= read -r -p "Drop '$existing' and ALL its tables permanently? (y/n): " answer || { echo; exit 0; }
@@ -105,28 +123,24 @@ drop_database() {
 
 # ---------- 3) Connect To Database ----------
 connect_database() {
-    local dbs name existing
+    local name existing
 
     echo
     echo "=== Connect To Database ==="
     ensure_permission "$DB_ROOT" rx || return
-    dbs=$(find "$DB_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+    load_databases
 
-    if [[ -z "$dbs" ]]; then
+    if (( ${#ORDERED_NAMES[@]} == 0 )); then
         echo "No databases to connect to. Create one first (option 1)."; return
     fi
 
-    echo "$dbs" | nl -w3 -s') '
+    print_names
     echo
     IFS= read -r -p "Enter database name to connect to: " name || { echo; exit 0; }
 
     validate_name "$name" "Database" || return
 
-    # find the database (letter case is ignored: 'SCHOOL' finds 'school')
-    existing=$(find "$DB_ROOT" -mindepth 1 -maxdepth 1 -type d -iname "$name" -printf '%f\n' | head -n 1)
-    if [[ -z "$existing" ]]; then
-        echo "Error: Database '$name' does not exist."; return
-    fi
+    existing=$(find_listed_name "$name") || { echo "Error: Database '$name' does not exist."; return; }
 
     # we must be able to open the folder and change what is inside it
     ensure_permission "$DB_ROOT/$existing" rwx || return
@@ -137,3 +151,4 @@ connect_database() {
     database_menu          # in tables.sh - returns when the user picks "Back"
     current_db=""
 }
+
