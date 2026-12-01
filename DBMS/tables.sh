@@ -54,10 +54,14 @@ save_table() {
     local tmp_meta="$DB_ROOT/$current_db/.$table.meta.tmp"
     local tmp_data="$DB_ROOT/$current_db/.$table.data.tmp"
 
-    if { printf '%s' "$content" > "$tmp_meta" &&
-         : > "$tmp_data" &&
-         mv -- "$tmp_data" "$path.data" &&
-         mv -- "$tmp_meta" "$path.meta"; } 2>/dev/null; then
+    if {
+        printf '%s' "$content" > "$tmp_meta" &&
+        chmod u+rwx "$tmp_meta" &&
+        : > "$tmp_data" &&
+        chmod u+rwx "$tmp_data" &&
+        mv -- "$tmp_data" "$path.data" &&
+        mv -- "$tmp_meta" "$path.meta"
+    } 2>/dev/null; then
         return 0
     fi
 
@@ -67,7 +71,7 @@ save_table() {
 }
 
 create_table() {
-    local table column type count i key content=""
+    local table column type count i key content="" answer more raw pk=""
     local -a names=() types=()
     local -A used=()            # column names already taken (lower case)
 
@@ -84,14 +88,10 @@ create_table() {
     validate_name "$table" "Table" || return
     table_name_is_free "$table" || return
 
-    # number of columns
-    read_menu_choice "$MAX_COLUMNS" "Enter number of columns [1-$MAX_COLUMNS]: " || return
-    count="$choice"
-
-    # name and datatype of every column
-    for (( i = 0; i < count; i++ )); do
+    # columns: ask for one column, then ask if the user wants another one
+    while true; do
         echo
-        echo "--- Column $((i + 1)) of $count ---"
+        echo "--- Column $(( ${#names[@]} + 1 )) ---"
 
         # ask again until the column name is valid and not a duplicate
         while true; do
@@ -117,19 +117,63 @@ create_table() {
         used[${column,,}]=1
         names+=("$column")
         types+=("$type")
+
+        # stop at the maximum number of columns
+        if (( ${#names[@]} >= MAX_COLUMNS )); then
+            echo "Note: Maximum of $MAX_COLUMNS columns reached."
+            break
+        fi
+
+        # ask again until the answer is y/yes or n/no
+        while true; do
+            IFS= read -r -p "Add another column? (y/n): " answer || { echo; exit 0; }
+            case "${answer,,}" in
+                y|yes) more=1; break ;;
+                n|no)  more=0; break ;;
+                "")    echo "Error: You didn't answer. Type y or n." ;;
+                *)     echo "Error: '$answer' is not a valid answer. Type y or n." ;;
+            esac
+        done
+        (( more )) || break
     done
 
-    # primary key (exactly one column)
+    # primary key (exactly one of the columns created above)
+    count="${#names[@]}"
     echo
     echo "Columns:"
     for (( i = 0; i < count; i++ )); do
         echo "  $((i + 1))) ${names[i]} (${types[i]})"
     done
-    read_menu_choice "$count" "Choose the primary key column [1-$count]: " || return
+
+    # ask again until the user enters a valid column number or column name
+    while [[ -z "$pk" ]]; do
+        IFS= read -r -p "Choose the primary key column (number 1-$count or name): " raw || { echo; exit 0; }
+
+        if [[ -z "$raw" ]]; then
+            echo "Error: You didn't enter anything. Type a column number (1-$count) or a column name."
+        elif [[ "$raw" =~ [[:space:]] ]]; then
+            echo "Error: Input cannot contain spaces. Type a column number (1-$count) or a column name."
+        elif [[ "$raw" =~ ^[$DIGITS]+$ ]]; then
+            if (( ${#raw} > 10 )) || (( 10#$raw < 1 || 10#$raw > count )); then
+                echo "Error: '$raw' is not in the columns list. Choose a number between 1 and $count."
+            else
+                pk=$(( 10#$raw ))
+            fi
+        else
+            # match a column name (letter case is ignored)
+            for (( i = 0; i < count; i++ )); do
+                if [[ "${names[i],,}" == "${raw,,}" ]]; then
+                    pk=$(( i + 1 ))
+                    break
+                fi
+            done
+            [[ -z "$pk" ]] && echo "Error: Column '$raw' does not exist. Choose a number (1-$count) or a name from the list."
+        fi
+    done
 
     for (( i = 0; i < count; i++ )); do
         key="no"
-        (( i + 1 == choice )) && key="yes"
+        (( i + 1 == pk )) && key="yes"
         content+="${names[i]}:${types[i]}:$key"$'\n'
     done
 
