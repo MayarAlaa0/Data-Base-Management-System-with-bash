@@ -93,14 +93,22 @@ create_table() {
         echo
         echo "--- Column $((i + 1)) of $count ---"
 
-        IFS= read -r -p "Enter column name: " column || { echo; exit 0; }
-        validate_name "$column" "Column" || return
-        if [[ -n "${used[${column,,}]}" ]]; then
-            echo "Error: Column '$column' is duplicated (names are not case-sensitive)."; return
-        fi
+        # ask again until the column name is valid and not a duplicate
+        while true; do
+            IFS= read -r -p "Enter column name: " column || { echo; exit 0; }
+            validate_name "$column" "Column" || continue
+            if [[ -n "${used[${column,,}]}" ]]; then
+                echo "Error: Column '$column' is duplicated (names are not case-sensitive)."
+                continue
+            fi
+            break
+        done
 
-        echo "  1) integer   2) string"
-        read_menu_choice 2 "Choose datatype [1-2]: " || return
+        # ask again until the datatype choice is valid
+        while true; do
+            echo "  1) integer   2) string"
+            read_menu_choice 2 "Choose datatype [1-2]: " && break
+        done
         case "$choice" in
             1) type="integer" ;;
             2) type="string" ;;
