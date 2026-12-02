@@ -317,27 +317,40 @@ where_text() {
 
 # Asks for the optional WHERE part. Fills the cond_* arrays (stays empty if the user says No).
 collect_conditions() {
-    local connector=""
+    local connector="" answer
 
     cond_col=(); cond_op=(); cond_val=(); cond_conn=(); cond_glob=(); cond_count=0
 
     echo
     echo "--- WHERE: filter the results (optional) ---"
-    echo "  1) Yes"
-    echo "  2) No"
-    ask_choice 2 "Do you want to filter the results? [1-2]: "
-    [[ "$choice" == 2 ]] && return 0
+
+    # ask again until the answer is y/yes or n/no
+    while true; do
+        IFS= read -r -p "Do you want to filter the results? (y/yes or n/no): " answer || { echo; exit 0; }
+        case "${answer,,}" in
+            y|yes) break ;;
+            n|no)  return 0 ;;
+            "")    echo "Error: You didn't answer. Type y/yes or n/no." ;;
+            *)     echo "Error: '$answer' is not a valid answer. Type y/yes or n/no." ;;
+        esac
+    done
 
     echo "Conditions are read from left to right. AND is evaluated before OR (like SQL)."
     while true; do
         add_condition "$connector"
         echo "Filter so far: WHERE $(where_text)"
-
         echo
-        echo "  1) Yes"
-        echo "  2) No"
-        ask_choice 2 "Do you want to add another condition? [1-2]: "
-        [[ "$choice" == 2 ]] && break
+
+        # ask again until the answer is y/yes or n/no
+        while true; do
+            IFS= read -r -p "Add another condition? (y/yes or n/no): " answer || { echo; exit 0; }
+            case "${answer,,}" in
+                y|yes) break ;;
+                n|no)  return 0 ;;
+                "")    echo "Error: You didn't answer. Type y/yes or n/no." ;;
+                *)     echo "Error: '$answer' is not a valid answer. Type y/yes or n/no." ;;
+            esac
+        done
 
         echo "  1) AND"
         echo "  2) OR"
