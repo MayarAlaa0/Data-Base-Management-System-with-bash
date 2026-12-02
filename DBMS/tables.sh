@@ -8,6 +8,7 @@
 #  A table is two files inside its database folder:
 #    <table>.meta   one line per column ->  name:type:primary_key(yes/no)
 #    <table>.data   the rows, one per line, values separated by ':'
+#  Select From Table is in select.sh.
 #  Any error prints a message and goes back to the Database Menu.
 # ==========================================================
 
@@ -208,29 +209,45 @@ list_table_names() {
         sed 's/\.[^.]*$//' | sort -u
 }
 
-# Shows the tables and asks for a name until it is valid and exists.
+# Shows the tables and asks for a table number or name until it is valid and exists.
 # Puts the table name (as stored on disk) in $selected_table.
 # Returns 1 (after printing a message) if there is no table to choose.
 select_table() {
     local tables name t
+    local -a list=()
 
     tables=$(list_table_names)
     if [[ -z "$tables" ]]; then
         echo "No tables found in '$current_db'. Create one first (option 1)."; return 1
     fi
+    mapfile -t list <<< "$tables"
 
     echo "$tables" | nl -w3 -s') '
     echo
 
     while true; do
-        IFS= read -r -p "Enter table name: " name || { echo; exit 0; }
+        IFS= read -r -p "Enter table number or name: " name || { echo; exit 0; }
+
+        # a menu number (table names can never be only digits, so this is not ambiguous)
+        if [[ "$name" =~ ^[$DIGITS]+$ ]]; then
+            if [[ "$name" =~ ^0[$DIGITS]+$ ]]; then
+                echo "Error: '$name' has leading zeros. Type the number plainly (e.g. 1)."
+            elif (( ${#name} > 10 )) || (( 10#$name < 1 || 10#$name > ${#list[@]} )); then
+                echo "Error: '$name' is not in the table list. Choose a number between 1 and ${#list[@]}."
+            else
+                selected_table="${list[10#$name - 1]}"
+                return 0
+            fi
+            continue
+        fi
+
         validate_name "$name" "Table" || continue
 
         # find the table (letter case is ignored: 'STUDENTS' finds 'students')
         selected_table=""
-        while IFS= read -r t; do
+        for t in "${list[@]}"; do
             if [[ "${t,,}" == "${name,,}" ]]; then selected_table="$t"; break; fi
-        done <<< "$tables"
+        done
 
         [[ -n "$selected_table" ]] && return 0
         echo "Error: Table '$name' does not exist."
@@ -388,6 +405,9 @@ insert_into_table() {
     fi
 }
 
+# ---------- Select From Table ----------
+# select_from_table is in select.sh (loaded by main.sh after this file).
+
 # ---------- Database Menu ----------
 show_database_menu() {
     echo
@@ -419,7 +439,7 @@ database_menu() {
             2) echo "'List Tables' is not implemented yet." ;;
             3) echo "'Drop Table' is not implemented yet." ;;
             4) insert_into_table ;;
-            5) echo "'Select From Table' is not implemented yet." ;;
+            5) select_from_table ;;
             6) echo "'Delete From Table' is not implemented yet." ;;
             7) echo "'Update Table' is not implemented yet." ;;
             8) echo "Disconnected from '$current_db'."; return ;;
