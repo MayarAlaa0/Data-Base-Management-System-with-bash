@@ -65,7 +65,7 @@ list_databases() {
 
 # ---------- 4) Drop Database ----------
 drop_database() {
-    local dbs name existing answer
+    local dbs existing answer
 
     echo
     echo "=== Drop Database ==="
@@ -79,28 +79,19 @@ drop_database() {
     echo "$dbs" | nl -w3 -s') '
     echo
 
-    # ask again until the name is valid and the database exists
+    # pick by number or by name (asks again until valid)
+    mapfile -t ORDERED_NAMES <<< "$dbs"
+    pick_from_list "Database" "Enter database number or name to drop: "
+    existing="$picked"
+
+    # ask again until the answer is y/yes or n/no
     while true; do
-        IFS= read -r -p "Enter database name to drop: " name || { echo; exit 0; }
-
-        validate_name "$name" "Database" || continue
-
-        # find the database (letter case is ignored: 'SCHOOL' finds 'school')
-        existing=$(find "$DB_ROOT" -mindepth 1 -maxdepth 1 -type d -iname "$name" -printf '%f\n' | head -n 1)
-        if [[ -z "$existing" ]]; then
-            echo "Error: Database '$name' does not exist."; continue
-        fi
-        break
-    done
-
-    # ask again until the answer is y or n
-    while true; do
-        IFS= read -r -p "Drop '$existing' and ALL its tables permanently? (y/n): " answer || { echo; exit 0; }
+        IFS= read -r -p "Drop '$existing' and ALL its tables permanently? (y/yes or n/no): " answer || { echo; exit 0; }
         case "$answer" in
             y|Y|yes|YES|Yes) break ;;
             n|N|no|NO|No) echo "Cancelled. Nothing was deleted."; return ;;
-            "")           echo "Error: You didn't answer. Type y or n." ;;
-            *)            echo "Error: '$answer' is not a valid answer. Type y or n." ;;
+            "")           echo "Error: You didn't answer. Type y/yes or n/no." ;;
+            *)            echo "Error: '$answer' is not a valid answer. Type y/yes or n/no." ;;
         esac
     done
 
@@ -120,7 +111,7 @@ drop_database() {
 
 # ---------- 3) Connect To Database ----------
 connect_database() {
-    local dbs name existing
+    local dbs existing
 
     echo
     echo "=== Connect To Database ==="
@@ -134,19 +125,10 @@ connect_database() {
     echo "$dbs" | nl -w3 -s') '
     echo
 
-    # ask again until the name is valid and the database exists
-    while true; do
-        IFS= read -r -p "Enter database name to connect to: " name || { echo; exit 0; }
-
-        validate_name "$name" "Database" || continue
-
-        # find the database (letter case is ignored: 'SCHOOL' finds 'school')
-        existing=$(find "$DB_ROOT" -mindepth 1 -maxdepth 1 -type d -iname "$name" -printf '%f\n' | head -n 1)
-        if [[ -z "$existing" ]]; then
-            echo "Error: Database '$name' does not exist."; continue
-        fi
-        break
-    done
+    # pick by number or by name (asks again until valid)
+    mapfile -t ORDERED_NAMES <<< "$dbs"
+    pick_from_list "Database" "Enter database number or name to connect to: "
+    existing="$picked"
 
     # we must be able to open the folder and change what is inside it
     ensure_permission "$DB_ROOT/$existing" rwx || return
