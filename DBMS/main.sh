@@ -3,9 +3,10 @@
 #  Bash Shell Script DBMS  -  START HERE:  bash main.sh
 #
 #  main.sh        this file: setup, Main Menu, program loop
-#  validation.sh  name rules, menu input checking, permissions
+#  validation.sh  name rules, menu input checking, permissions, value rules
 #  databases.sh   Create / List / Connect / Drop Database
-#  tables.sh      Database Menu (after Connect) and table operations
+#  tables.sh      Database Menu (after Connect), Create Table, Insert
+#  list_drop.sh   List Tables / Drop Table
 #  select.sh      Select From Table (interactive query builder)
 #
 #  Any error prints a message and goes back to the menu.
@@ -20,7 +21,7 @@ choice=""          # last valid menu number (set by read_menu_choice)
 
 # Load the other files. "source" runs them inside this program,
 # so they can use the variables above and call each other's functions.
-for file in validation.sh databases.sh tables.sh select.sh; do
+for file in validation.sh databases.sh tables.sh list_drop.sh select.sh; do
     path="$SCRIPT_DIR/$file"
     [[ -f "$path" ]] || { echo "Error: $file not found next to main.sh."; exit 1; }
 
