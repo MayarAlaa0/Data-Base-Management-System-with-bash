@@ -7,7 +7,7 @@
 #
 #  A table is two files inside its database folder:
 #    <table>.meta   one line per column ->  name:type:primary_key(yes/no)
-#    <table>.data   the rows (empty until Insert)
+#    <table>.data   the rows, one per line, values separated by ':'
 #  Any error prints a message and goes back to the Database Menu.
 # ==========================================================
 
@@ -192,6 +192,202 @@ create_table() {
 }
 
 
+# ---------- 4) Insert Into Table ----------
+
+selected_table=""      # table chosen by select_table
+col_names=()           # filled by load_table_meta: column names, in order
+col_types=()           # filled by load_table_meta: "integer" or "string"
+pk_index=0             # filled by load_table_meta: primary key column number (from 1)
+
+# Prints the names of the tables in the connected database, one per line.
+# A name counts if it has a .meta or a .data file, so a damaged table
+# (one file missing) is still listed and reported when it is chosen.
+list_table_names() {
+    find "$DB_ROOT/$current_db" -mindepth 1 -maxdepth 1 -type f \
+         \( -name '*.meta' -o -name '*.data' \) ! -name '.*' -printf '%f\n' |
+        sed 's/\.[^.]*$//' | sort -u
+}
+
+# Shows the tables and asks for a name until it is valid and exists.
+# Puts the table name (as stored on disk) in $selected_table.
+# Returns 1 (after printing a message) if there is no table to choose.
+select_table() {
+    local tables name t
+
+    tables=$(list_table_names)
+    if [[ -z "$tables" ]]; then
+        echo "No tables found in '$current_db'. Create one first (option 1)."; return 1
+    fi
+
+    echo "$tables" | nl -w3 -s') '
+    echo
+
+    while true; do
+        IFS= read -r -p "Enter table name: " name || { echo; exit 0; }
+        validate_name "$name" "Table" || continue
+
+        # find the table (letter case is ignored: 'STUDENTS' finds 'students')
+        selected_table=""
+        while IFS= read -r t; do
+            if [[ "${t,,}" == "${name,,}" ]]; then selected_table="$t"; break; fi
+        done <<< "$tables"
+
+        [[ -n "$selected_table" ]] && return 0
+        echo "Error: Table '$name' does not exist."
+    done
+}
+
+# $1 = path of the .meta file
+# Fills col_names, col_types and pk_index.
+# Returns 1 (after printing an error) if the file is missing, unreadable or damaged.
+# A valid .meta has one line per column (name:type:key), valid and different
+# column names, type integer or string, key yes or no, and exactly one "yes".
+load_table_meta() {
+    local meta="$1" line name type key colons lineno=0 pk_count=0
+    local -A seen=()
+
+    col_names=(); col_types=(); pk_index=0
+
+    if [[ ! -f "$meta" ]]; then
+        echo "Error: The structure file of table '$selected_table' (.meta) is missing."; return 1
+    fi
+    ensure_permission "$meta" r || return 1
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        (( ++lineno ))
+
+        colons="${line//[^:]/}"
+        if (( ${#colons} != 2 )); then
+            echo "Error: The .meta file of '$selected_table' is damaged (line $lineno must be name:type:key)."; return 1
+        fi
+        IFS=: read -r name type key <<< "$line"
+
+        if ! validate_name "$name" "Column" > /dev/null; then
+            echo "Error: The .meta file of '$selected_table' is damaged (line $lineno: invalid column name '$name')."; return 1
+        elif [[ -n "${seen[${name,,}]}" ]]; then
+            echo "Error: The .meta file of '$selected_table' is damaged (line $lineno: column '$name' is duplicated)."; return 1
+        elif [[ "$type" != "integer" && "$type" != "string" ]]; then
+            echo "Error: The .meta file of '$selected_table' is damaged (line $lineno: unsupported datatype '$type')."; return 1
+        elif [[ "$key" != "yes" && "$key" != "no" ]]; then
+            echo "Error: The .meta file of '$selected_table' is damaged (line $lineno: primary key must be yes or no, not '$key')."; return 1
+        fi
+
+        seen[${name,,}]=1
+        col_names+=("$name")
+        col_types+=("$type")
+        if [[ "$key" == "yes" ]]; then
+            pk_index=$lineno
+            (( ++pk_count ))
+        fi
+    done < "$meta"
+
+    if (( lineno == 0 )); then
+        echo "Error: The .meta file of '$selected_table' is empty."; return 1
+    elif (( pk_count == 0 )); then
+        echo "Error: The .meta file of '$selected_table' is damaged (no primary key column)."; return 1
+    elif (( pk_count > 1 )); then
+        echo "Error: The .meta file of '$selected_table' is damaged ($pk_count primary key columns, only 1 is allowed)."; return 1
+    fi
+    return 0
+}
+
+# $1 = path of the .data file, $2 = primary key column number, $3 = the value
+# Exit status: 0 = a record already has this value in that column
+#              1 = no record has it (also when the file is empty)
+#              2 = the file could not be read
+# The value goes in through the environment (not -v) so awk does not change
+# backslashes, and it is compared as text, so "1" and "1.0" are different.
+pk_exists() {
+    PK_VALUE="$3" awk -F':' -v col="$2" '
+        ($col "") == ENVIRON["PK_VALUE"] { found = 1; exit }
+        END { exit (found ? 0 : 1) }
+    ' "$1"
+}
+
+# Tells the user the result of pk_exists. $1 = its exit status, $2 = the value.
+# Returns 0 if the value is free to use, 1 if it is taken or the check failed.
+report_pk_check() {
+    case "$1" in
+        0) echo "Error: Primary key value '$2' already exists in table '$selected_table'. Enter a different value."; return 1 ;;
+        1) return 0 ;;
+        *) echo "Error: Could not read the data file of '$selected_table' to check the primary key."; return 1 ;;
+    esac
+}
+
+insert_into_table() {
+    local meta data i count value line rc old_size
+    local -a values=()
+
+    echo
+    echo "=== Insert Into Table ==="
+    check_database || return
+    select_table || return
+
+    meta="$DB_ROOT/$current_db/$selected_table.meta"
+    data="$DB_ROOT/$current_db/$selected_table.data"
+
+    # the table must be complete and healthy before anything is asked
+    load_table_meta "$meta" || return
+    if [[ ! -f "$data" ]]; then
+        echo "Error: The data file of table '$selected_table' (.data) is missing."; return
+    fi
+    ensure_permission "$data" rw || return
+    if [[ -s "$data" && -n "$(tail -c 1 "$data")" ]]; then
+        echo "Error: The data file of '$selected_table' is damaged (the last record has no line ending)."; return
+    fi
+
+    count="${#col_names[@]}"
+    echo
+    echo "Table '$selected_table' has $count column(s). Enter a value for each one."
+    echo "Rules: integer = whole number (e.g. 15, -3); string = text, no ':' and no space at the start or end."
+
+    # ask for every column, again and again until the value is valid
+    # (nothing is written to the file in this loop)
+    for (( i = 0; i < count; i++ )); do
+        while true; do
+            if (( i + 1 == pk_index )); then
+                IFS= read -r -p "Enter ${col_names[i]} (${col_types[i]}, primary key): " value || { echo; exit 0; }
+            else
+                IFS= read -r -p "Enter ${col_names[i]} (${col_types[i]}): " value || { echo; exit 0; }
+            fi
+
+            validate_value "$value" "${col_types[i]}" "${col_names[i]}" || continue
+
+            if (( i + 1 == pk_index )); then
+                pk_exists "$data" "$pk_index" "$value"; rc=$?
+                report_pk_check "$rc" "$value" || continue
+            fi
+            break
+        done
+        values+=("$value")
+    done
+
+    # the record must have exactly one value for every column
+    if (( ${#values[@]} != count )); then
+        echo "Error: Expected $count values but got ${#values[@]}. Nothing was inserted."; return
+    fi
+
+    # check again: things may have changed while the user was typing
+    check_database || return
+    if [[ ! -f "$data" ]]; then
+        echo "Error: The data file of table '$selected_table' (.data) is missing. Nothing was inserted."; return
+    fi
+    ensure_permission "$data" rw || return
+    pk_exists "$data" "$pk_index" "${values[pk_index - 1]}"; rc=$?
+    report_pk_check "$rc" "${values[pk_index - 1]}" || { echo "Nothing was inserted."; return; }
+
+    # write the whole record in one step (values joined with ':')
+    line=$(IFS=:; printf '%s' "${values[*]}")
+    old_size=$(stat -c %s -- "$data")
+    if printf '%s\n' "$line" >> "$data" 2>/dev/null; then
+        echo "Done: Record inserted into table '$selected_table'."
+    else
+        # the write failed: cut the file back to what it was
+        truncate -s "$old_size" -- "$data" 2>/dev/null
+        echo "Error: Failed to write to '$selected_table'. Nothing was inserted."
+    fi
+}
+
 # ---------- Database Menu ----------
 show_database_menu() {
     echo
@@ -222,7 +418,7 @@ database_menu() {
             1) create_table ;;
             2) echo "'List Tables' is not implemented yet." ;;
             3) echo "'Drop Table' is not implemented yet." ;;
-            4) echo "'Insert into Table' is not implemented yet." ;;
+            4) insert_into_table ;;
             5) echo "'Select From Table' is not implemented yet." ;;
             6) echo "'Delete From Table' is not implemented yet." ;;
             7) echo "'Update Table' is not implemented yet." ;;

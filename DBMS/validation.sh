@@ -5,8 +5,7 @@
 #    validate_name     - naming rules for databases, tables and columns
 #    read_menu_choice  - reads and checks a number (menus and choices)
 #    ensure_permission - adds a missing permission and tells the user
-#    merge_order       - puts the names in simple alphabetic order (A-Z)
-#    registry_*        - old creation-order file helpers (no longer used for listing)
+#    validate_value    - checks a value against a column datatype (integer/string)
 # ==========================================================
 
 MAX_NAME_LEN=64
@@ -44,13 +43,6 @@ RESERVED="
     zerofill
 "
 
-# Same list on ONE line, with a space on both sides of every word.
-# Lets validate_name search it without starting any external command.
-RESERVED_PADDED=" ${RESERVED//$'\n'/ } "
-RESERVED_PADDED="${RESERVED_PADDED//  / }"      # squeeze double spaces (safe: words stay separated)
-RESERVED_PADDED="${RESERVED_PADDED//  / }"
-RESERVED_PADDED="${RESERVED_PADDED//  / }"
-
 
 # ---------- Name rules (databases, tables, columns) ----------
 # $1 = the name to check
@@ -87,13 +79,13 @@ validate_name() {
     fi
 
     # allowed characters: English letters, numbers, '_' (list every bad character found)
-    if [[ "$name" == *[!${LETTERS}${DIGITS}_]* ]]; then
-        bad=$(echo "$name" | grep -o "[^${LETTERS}${DIGITS}_]" | sort -u | sed "s/.*/'&'/" | tr '\n' ' ')
+    bad=$(echo "$name" | grep -o "[^${LETTERS}${DIGITS}_]" | sort -u | sed "s/.*/'&'/" | tr '\n' ' ')
+    if [[ -n "$bad" ]]; then
         echo "Error: Invalid character(s): ${bad% }. Only English letters, numbers and '_' are allowed."; return 1
     fi
 
     # reserved MySQL keyword (any letter case)
-    if [[ "$RESERVED_PADDED" == *" ${name,,} "* ]]; then
+    if echo $RESERVED | tr ' ' '\n' | grep -qixF -- "$name"; then
         echo "Error: '$name' is a reserved MySQL keyword and cannot be used as a ${kind,,} name."; return 1
     fi
 
@@ -161,61 +153,61 @@ read_menu_choice() {
 }
 
 
-# ---------- Ordering (shared by databases and tables) ----------
+# ---------- Value rules (data typed into a table) ----------
+MAX_INT_DIGITS=18      # longest integer allowed (fits in a 64-bit number)
 
-declare -A VALID_NAMES=()   # lower-case name -> real name (filled by load_databases / load_tables)
-ORDERED_NAMES=()            # the final list, in simple alphabetic order (A-Z, letter case ignored)
+# $1 = the value to check
+# $2 = the column datatype as stored in the .meta file: "integer" or "string"
+# $3 = the column name (used in the messages)
+# Returns 0 if valid, or prints an error and returns 1
+#
+# integer: whole numbers only, optional '-' at the start, no leading zeros
+# string : any text, spaces inside are fine. Not allowed: empty, only spaces,
+#          a space at the start or end, ':' (it separates the fields in the
+#          .data file) and control characters such as Tab
+validate_value() {
+    local value="$1" type="$2" column="$3" digits
 
-# Fills ORDERED_NAMES from VALID_NAMES in simple alphabetic order.
-# The keys of VALID_NAMES are lower-case, so sorting them ignores letter case.
-# $1 = (ignored) kept only so old calls like: merge_order "$registry" still work
-merge_order() {
-    local k
-    ORDERED_NAMES=()
+    # empty input and only spaces (both datatypes)
+    if [[ -z "$value" ]]; then
+        echo "Error: Value for '$column' cannot be empty."; return 1
+    elif [[ "$value" =~ ^[[:space:]]+$ ]]; then
+        echo "Error: Value for '$column' cannot be only spaces."; return 1
+    fi
 
-    while IFS= read -r k; do
-        [[ -n "$k" ]] && ORDERED_NAMES+=("${VALID_NAMES[$k]}")
-    done < <(printf '%s\n' "${!VALID_NAMES[@]}" | LC_ALL=C sort)
-}
+    case "$type" in
+        integer)
+            if [[ "$value" =~ [[:space:]] ]]; then
+                echo "Error: '$column' is an integer column, so the value cannot contain spaces."; return 1
+            elif [[ "$value" =~ ^-?[$DIGITS]*\.[$DIGITS]*$ && "$value" =~ [$DIGITS] ]]; then
+                echo "Error: '$value' is a decimal number. '$column' is an integer column: whole numbers only."; return 1
+            elif [[ ! "$value" =~ ^-?[$DIGITS]+$ ]]; then
+                echo "Error: '$value' is not a valid integer for '$column'. Use English digits only, with an optional '-' at the start (no letters, symbols or '+')."; return 1
+            elif [[ "$value" =~ ^-?0[$DIGITS]+$ ]]; then
+                echo "Error: '$value' has leading zeros. Type the number plainly (e.g. 7)."; return 1
+            elif [[ "$value" == "-0" ]]; then
+                echo "Error: '-0' is not valid. Type 0."; return 1
+            fi
+            digits="${value#-}"
+            if (( ${#digits} > MAX_INT_DIGITS )); then
+                echo "Error: The number is too long (${#digits} digits). Maximum is $MAX_INT_DIGITS digits."; return 1
+            fi
+            ;;
+        string)
+            if [[ "$value" =~ ^[[:space:]] ]]; then
+                echo "Error: Value for '$column' cannot start with a space."; return 1
+            elif [[ "$value" =~ [[:space:]]$ ]]; then
+                echo "Error: Value for '$column' cannot end with a space."; return 1
+            elif [[ "$value" == *:* ]]; then
+                echo "Error: Value for '$column' cannot contain ':' (it separates the fields in the data file)."; return 1
+            elif [[ "$value" =~ [[:cntrl:]] ]]; then
+                echo "Error: Value for '$column' cannot contain control characters (such as Tab)."; return 1
+            fi
+            ;;
+        *)
+            echo "Error: Column '$column' has an unsupported datatype '$type'."; return 1
+            ;;
+    esac
 
-# ---------- Old creation-order registry helpers ----------
-# No longer used for listing. Kept so any code that still calls them does not break.
-# A registry is a hidden text file: one name per line.
-
-# $1 = registry file, $2 = name. Adds the name at the END (never twice).
-registry_add() {
-    local file="$1" name="$2"
-    [[ -L "$file" ]] && return 1
-    registry_remove "$file" "$name" || return 1
-    printf '%s\n' "$name" >> "$file" 2>/dev/null
-}
-
-# $1 = registry file, $2 = name. Removes the name (letter case ignored).
-registry_remove() {
-    local file="$1" name="$2" line tmp="$1.tmp"
-    [[ -e "$file" ]] || return 0
-    [[ -f "$file" && ! -L "$file" ]] || return 1
-    {
-        while IFS= read -r line || [[ -n "$line" ]]; do
-            line="${line%$'\r'}"
-            [[ "${line,,}" == "${name,,}" ]] || printf '%s\n' "$line"
-        done < "$file" > "$tmp" && mv -- "$tmp" "$file"
-    } 2>/dev/null || { rm -f -- "$tmp" 2>/dev/null; return 1; }
-}
-
-# Prints ORDERED_NAMES as:   1) name
-print_names() {
-    local i
-    for i in "${!ORDERED_NAMES[@]}"; do
-        printf '%3d) %s\n' "$((i + 1))" "${ORDERED_NAMES[i]}"
-    done
-}
-
-# $1 = name typed by the user. Prints the real name from ORDERED_NAMES (any letter case).
-find_listed_name() {
-    local n
-    for n in "${ORDERED_NAMES[@]}"; do
-        [[ "${n,,}" == "${1,,}" ]] && { printf '%s' "$n"; return 0; }
-    done
-    return 1
+    return 0
 }
