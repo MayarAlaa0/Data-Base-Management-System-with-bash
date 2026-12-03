@@ -5,6 +5,7 @@
 #    DB_ROOT, current_db, DIGITS, validate_value, ensure_permission  (validation.sh)
 #    check_database, select_table, load_table_meta, selected_table,
 #    col_names, col_types, pk_index                                  (tables.sh)
+#    cm_ask_yes_no                                                   (common.sh)
 #
 #  Records are added at the end of <table>.data, values separated by ':'.
 #  An empty value = NULL (asked first, never allowed in the primary key).
@@ -36,7 +37,7 @@ report_pk_check() {
 }
 
 insert_into_table() {
-    local meta data i count value line rc old_size answer set_null
+    local meta data i count value line rc old_size
     local -a values=()
 
     echo
@@ -83,17 +84,9 @@ insert_into_table() {
                     if (( i + 1 == pk_index )); then
                         echo "Error: The primary key cannot be empty or NULL."; continue
                     fi
-                    echo "The value is empty."
-                    while true; do
-                        IFS= read -r -p "Do you want to set this column to NULL? (y/yes or n/no): " answer || { echo; exit 0; }
-                        case "${answer,,}" in
-                            y|yes) set_null="yes"; break ;;
-                            n|no)  set_null="no"; break ;;
-                            "")    echo "Error: You didn't answer. Type y/yes or n/no." ;;
-                            *)     echo "Error: '$answer' is not a valid answer. Type y/yes or n/no." ;;
-                        esac
-                    done
-                    if [[ "$set_null" == "yes" ]]; then break; fi     # the value stays empty = NULL
+                    if cm_ask_yes_no "The value is empty. Set this column to NULL?"; then
+                        break                                         # the value stays empty = NULL
+                    fi
                     continue
                 fi
 
@@ -142,15 +135,6 @@ insert_into_table() {
             echo "Error: Failed to write to '$selected_table'. Nothing was inserted."; return
         fi
 
-        # ask again until the answer is y/yes or n/no
-        while true; do
-            IFS= read -r -p "Add another record? (y/yes or n/no): " answer || { echo; exit 0; }
-            case "${answer,,}" in
-                y|yes) break ;;
-                n|no)  return ;;
-                "")    echo "Error: You didn't answer. Type y/yes or n/no." ;;
-                *)     echo "Error: '$answer' is not a valid answer. Type y/yes or n/no." ;;
-            esac
-        done
+        cm_ask_yes_no "Add another record?" || return
     done
 }

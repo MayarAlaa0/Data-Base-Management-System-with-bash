@@ -4,6 +4,7 @@
 #  This file is loaded by main.sh with "source". It uses:
 #    DIGITS, MAX_INT_DIGITS, validate_value, read_menu_choice   (validation.sh)
 #    col_names, col_types                                       (tables.sh)
+#    cm_choose_columns, cm_ask_yes_no                           (common.sh)
 #  It never reads or writes any file. It only asks for the conditions
 #  and tells whether ONE record (the array REC) passes them.
 #
@@ -39,6 +40,7 @@ wh_ask_conditions() {
     local raw
     local words
     local index
+    local columns=()
     local type
     local op
     local ops=()
@@ -46,51 +48,19 @@ wh_ask_conditions() {
     local value
     local glob
     local char
-    local answer
-    local prompt
     local connector=""
-    local column_count=${#col_names[@]}
 
     wh_col=(); wh_op=(); wh_val=(); wh_glob=(); wh_conn=(); wh_count=0
 
     while true; do
 
-        # ----- the column (number or name) -----
-        echo
-        echo "Columns:"
-        for (( i = 0; i < column_count; i++ )); do
-            echo "  $((i + 1))) ${col_names[i]} (${col_types[i]})"
-        done
-
-        prompt="Choose the column for the condition (number or name): "
-        if (( wh_count == 0 )); then prompt="Choose the column for the condition (number or name, 0 to go back): "; fi
-
-        index=-1
-        while (( index < 0 )); do
-            IFS= read -r -p "$prompt" raw || { echo; exit 0; }
-            read -r raw <<< "$raw"                      # removes the spaces around the input
-
-            if [[ -z "$raw" ]]; then
-                echo "Error: You didn't enter anything. Type a column number (1-$column_count) or a column name."
-            elif [[ "$raw" == "0" && $wh_count -eq 0 ]]; then
-                return 1
-            elif [[ "$raw" =~ ^[$DIGITS]+$ ]]; then
-                if [[ "$raw" =~ ^0[$DIGITS]+$ ]]; then
-                    echo "Error: '$raw' has leading zeros. Type the number plainly (e.g. 1)."
-                elif (( ${#raw} > 10 )) || (( raw < 1 || raw > column_count )); then
-                    echo "Error: '$raw' is not in the columns list. Choose a number between 1 and $column_count."
-                else
-                    index=$((raw - 1))
-                fi
-            else
-                for (( i = 0; i < column_count; i++ )); do
-                    if [[ "${col_names[i],,}" == "${raw,,}" ]]; then index=$i; fi
-                done
-                if (( index < 0 )); then
-                    echo "Error: Column '$raw' does not exist. Choose a number (1-$column_count) or a name from the list."
-                fi
-            fi
-        done
+        # ----- the column (number or name): the same question as in Update / Alter -----
+        # 0 = back. At the first condition it leaves; later it just stops adding conditions.
+        if ! cm_choose_columns one; then
+            if (( wh_count == 0 )); then return 1; fi
+            return 0
+        fi
+        index="${columns[0]}"
         type="${col_types[index]}"
 
         # ----- the operator (number or symbol) -----
@@ -187,16 +157,8 @@ wh_ask_conditions() {
         echo
         echo "Filter so far: $(wh_text)"
 
-        # another condition? ask again until the answer is y/yes or n/no
-        while true; do
-            IFS= read -r -p "Add another condition? (y/yes or n/no): " answer || { echo; exit 0; }
-            case "${answer,,}" in
-                y|yes) break ;;
-                n|no)  return 0 ;;
-                "")    echo "Error: You didn't answer. Type y/yes or n/no." ;;
-                *)     echo "Error: '$answer' is not a valid answer. Type y/yes or n/no." ;;
-            esac
-        done
+        # another condition?
+        cm_ask_yes_no "Add another condition?" || return 0
 
         echo "  1) AND"
         echo "  2) OR"
