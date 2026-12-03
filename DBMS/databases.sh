@@ -2,7 +2,8 @@
 # ==========================================================
 #  Database operations: Create / List / Connect / Drop
 #  Loaded by main.sh with "source", so it can use:
-#    DB_ROOT, current_db, validate_name, ensure_permission, MAX_NAME_LEN, database_menu
+#    DB_ROOT, current_db, validate_name, ensure_permission, MAX_NAME_LEN, database_menu,
+#    pick_from_list (validation.sh), cm_ask_yes_no (common.sh)
 #  A wrong input (bad name, name not found, bad answer) shows an error
 #  and asks again. Only a system problem (a permission that cannot be
 #  added, a failed mkdir/rm) goes back to the Main Menu.
@@ -65,7 +66,7 @@ list_databases() {
 
 # ---------- 4) Drop Database ----------
 drop_database() {
-    local dbs name existing answer
+    local dbs existing
 
     echo
     echo "=== Drop Database ==="
@@ -79,30 +80,12 @@ drop_database() {
     echo "$dbs" | nl -w3 -s') '
     echo
 
-    # ask again until the name is valid and the database exists
-    while true; do
-        IFS= read -r -p "Enter database name to drop: " name || { echo; exit 0; }
+    # pick by number or by name (asks again until valid)
+    mapfile -t ORDERED_NAMES <<< "$dbs"
+    pick_from_list "Database" "Enter database number or name to drop: "
+    existing="$picked"
 
-        validate_name "$name" "Database" || continue
-
-        # find the database (letter case is ignored: 'SCHOOL' finds 'school')
-        existing=$(find "$DB_ROOT" -mindepth 1 -maxdepth 1 -type d -iname "$name" -printf '%f\n' | head -n 1)
-        if [[ -z "$existing" ]]; then
-            echo "Error: Database '$name' does not exist."; continue
-        fi
-        break
-    done
-
-    # ask again until the answer is y or n
-    while true; do
-        IFS= read -r -p "Drop '$existing' and ALL its tables permanently? (y/n): " answer || { echo; exit 0; }
-        case "$answer" in
-            y|Y|yes|YES|Yes) break ;;
-            n|N|no|NO|No) echo "Cancelled. Nothing was deleted."; return ;;
-            "")           echo "Error: You didn't answer. Type y or n." ;;
-            *)            echo "Error: '$answer' is not a valid answer. Type y or n." ;;
-        esac
-    done
+    cm_ask_yes_no "Drop '$existing' and ALL its tables permanently?" || { echo "Cancelled. Nothing was deleted."; return; }
 
     # deleting needs write permission on both folders
     ensure_permission "$DB_ROOT" wx || return
@@ -120,7 +103,7 @@ drop_database() {
 
 # ---------- 3) Connect To Database ----------
 connect_database() {
-    local dbs name existing
+    local dbs existing
 
     echo
     echo "=== Connect To Database ==="
@@ -134,19 +117,10 @@ connect_database() {
     echo "$dbs" | nl -w3 -s') '
     echo
 
-    # ask again until the name is valid and the database exists
-    while true; do
-        IFS= read -r -p "Enter database name to connect to: " name || { echo; exit 0; }
-
-        validate_name "$name" "Database" || continue
-
-        # find the database (letter case is ignored: 'SCHOOL' finds 'school')
-        existing=$(find "$DB_ROOT" -mindepth 1 -maxdepth 1 -type d -iname "$name" -printf '%f\n' | head -n 1)
-        if [[ -z "$existing" ]]; then
-            echo "Error: Database '$name' does not exist."; continue
-        fi
-        break
-    done
+    # pick by number or by name (asks again until valid)
+    mapfile -t ORDERED_NAMES <<< "$dbs"
+    pick_from_list "Database" "Enter database number or name to connect to: "
+    existing="$picked"
 
     # we must be able to open the folder and change what is inside it
     ensure_permission "$DB_ROOT/$existing" rwx || return
