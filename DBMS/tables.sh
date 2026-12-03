@@ -3,7 +3,8 @@
 #  Table operations for the connected database
 #  This file is loaded by main.sh with "source", so it can use:
 #    DB_ROOT, current_db, read_menu_choice, validate_name,
-#    ensure_permission, MAX_NAME_LEN
+#    ensure_permission, MAX_NAME_LEN, DIGITS      (validation.sh)
+#    cm_ask_yes_no, cm_choose_columns             (common.sh)
 #
 #  A table is two files inside its database folder:
 #    <table>.meta   one line per column ->  name:type:primary_key(yes/no)
@@ -11,7 +12,7 @@
 #                   (an empty value = NULL, never in the primary key)
 #  Insert is in insert.sh, List Tables / Drop Table in list_drop.sh and
 #  Update Table in update_rows.sh (all loaded by main.sh too).
-#  Select From Table is in select.sh.
+#  Select From Table is in select.sh, Alter Table in alter_table.sh.
 #  Any error prints a message and goes back to the Database Menu.
 # ==========================================================
 
@@ -75,8 +76,11 @@ save_table() {
 }
 
 create_table() {
-    local table column type count i key content="" answer more raw pk=""
-    local -a names=() types=()
+    local table column count i key content=""
+    # These locals hide the structure of the last used table and let the common
+    # functions (cm_choose_columns -> cm_show_structure) work on the table being built.
+    local selected_table="" pk_index=0
+    local -a col_names=() col_types=() columns=()
     local -A used=()            # column names already taken (lower case)
 
     echo
@@ -94,11 +98,12 @@ create_table() {
         table_name_is_free "$table" || continue
         break
     done
+    selected_table="$table"
 
     # columns: ask for one column, then ask if the user wants another one
     while true; do
         echo
-        echo "--- Column $(( ${#names[@]} + 1 )) ---"
+        echo "--- Column $(( ${#col_names[@]} + 1 )) ---"
 
         # ask again until the column name is valid and not a duplicate
         while true; do
@@ -112,76 +117,33 @@ create_table() {
         done
 
         # ask again until the datatype choice is valid
-        while true; do
-            echo "  1) integer   2) string"
-            read_menu_choice 2 "Choose datatype [1-2]: " && break
-        done
-        case "$choice" in
-            1) type="integer" ;;
-            2) type="string" ;;
-        esac
+        echo "  1) integer   2) string"
+        until read_menu_choice 2 "Choose datatype [1-2]: "; do :; done
 
         used[${column,,}]=1
-        names+=("$column")
-        types+=("$type")
+        col_names+=("$column")
+        if [[ "$choice" == "1" ]]; then col_types+=("integer"); else col_types+=("string"); fi
 
         # stop at the maximum number of columns
-        if (( ${#names[@]} >= MAX_COLUMNS )); then
+        if (( ${#col_names[@]} >= MAX_COLUMNS )); then
             echo "Note: Maximum of $MAX_COLUMNS columns reached."
             break
         fi
 
-        # ask again until the answer is y/yes or n/no
-        while true; do
-            IFS= read -r -p "Add another column? (y/yes or n/no): " answer || { echo; exit 0; }
-            case "${answer,,}" in
-                y|yes) more=1; break ;;
-                n|no)  more=0; break ;;
-                "")    echo "Error: You didn't answer. Type y/yes or n/no." ;;
-                *)     echo "Error: '$answer' is not a valid answer. Type y/yes or n/no." ;;
-            esac
-        done
-        (( more )) || break
+        cm_ask_yes_no "Add another column?" || break
     done
 
-    # primary key (exactly one of the columns created above)
-    count="${#names[@]}"
+    # primary key: exactly one of the columns created above (0 = cancel)
     echo
-    echo "Columns:"
-    for (( i = 0; i < count; i++ )); do
-        echo "  $((i + 1))) ${names[i]} (${types[i]})"
-    done
+    echo "Choose the primary key column."
+    cm_choose_columns one || { echo "Cancelled. Table '$table' was not created."; return; }
+    pk_index=$(( columns[0] + 1 ))
 
-    # ask again until the user enters a valid column number or column name
-    while [[ -z "$pk" ]]; do
-        IFS= read -r -p "Choose the primary key column (number 1-$count or name): " raw || { echo; exit 0; }
-
-        if [[ -z "$raw" ]]; then
-            echo "Error: You didn't enter anything. Type a column number (1-$count) or a column name."
-        elif [[ "$raw" =~ [[:space:]] ]]; then
-            echo "Error: Input cannot contain spaces. Type a column number (1-$count) or a column name."
-        elif [[ "$raw" =~ ^[$DIGITS]+$ ]]; then
-            if (( ${#raw} > 10 )) || (( 10#$raw < 1 || 10#$raw > count )); then
-                echo "Error: '$raw' is not in the columns list. Choose a number between 1 and $count."
-            else
-                pk=$(( 10#$raw ))
-            fi
-        else
-            # match a column name (letter case is ignored)
-            for (( i = 0; i < count; i++ )); do
-                if [[ "${names[i],,}" == "${raw,,}" ]]; then
-                    pk=$(( i + 1 ))
-                    break
-                fi
-            done
-            [[ -z "$pk" ]] && echo "Error: Column '$raw' does not exist. Choose a number (1-$count) or a name from the list."
-        fi
-    done
-
+    count="${#col_names[@]}"
     for (( i = 0; i < count; i++ )); do
         key="no"
-        (( i + 1 == pk )) && key="yes"
-        content+="${names[i]}:${types[i]}:$key"$'\n'
+        (( i + 1 == pk_index )) && key="yes"
+        content+="${col_names[i]}:${col_types[i]}:$key"$'\n'
     done
 
     # check again: things may have changed while the user was typing
@@ -311,17 +273,12 @@ load_table_meta() {
     return 0
 }
 
-# ---------- Insert Into Table ----------
-# pk_exists, report_pk_check and insert_into_table are in insert.sh (loaded by main.sh).
-
-# ---------- List Tables / Drop Table ----------
-# list_tables and drop_table are in list_drop.sh (loaded by main.sh).
-
-# ---------- Update Table ----------
-# update_rows is in update_rows.sh (loaded by main.sh).
-
-# ---------- Select From Table ----------
-# select_from_table is in select.sh (loaded by main.sh after this file).
+# ---------- Insert / List / Drop / Update / Select / Alter ----------
+# insert_into_table            -> insert.sh
+# list_tables, drop_table      -> list_drop.sh
+# update_rows                  -> update_rows.sh
+# select_from_table            -> select.sh
+# alter_table                  -> alter_table.sh
 
 # ---------- Database Menu ----------
 show_database_menu() {
@@ -348,7 +305,7 @@ database_menu() {
 
     while true; do
         show_database_menu
-        read_menu_choice 8 || continue      # invalid input -> show the menu again
+        read_menu_choice 9 || continue      # invalid input -> show the menu again
 
         case "$choice" in
             1) create_table ;;
@@ -356,7 +313,7 @@ database_menu() {
             3) drop_table ;;
             4) insert_into_table ;;
             5) select_from_table ;;
-            6) echo "'Delete From Table' is not implemented yet." ;;
+            6) delete_rows ;;
             7) update_rows ;;
             8) alter_table ;;
             9) echo "Disconnected from '$current_db'."; return ;;
