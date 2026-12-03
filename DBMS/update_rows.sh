@@ -5,6 +5,7 @@
 #        pk_index (tables.sh) | load_tables (list_drop.sh)
 #        read_menu_choice, pick_from_list, print_names, validate_value (validation.sh)
 #        wh_ask_conditions, wh_text, wh_row_matches (where.sh)
+#        cm_split_record, cm_ask_yes_no, cm_load_records, cm_choose_columns (common.sh)
 #
 #  Two ways to choose the records, ONE common update process:
 #    "row"   one record, chosen by its row number
@@ -25,61 +26,6 @@
 #    update_rows -> ur_pick_records -> ur_update_records
 #                   -> ur_pick_columns -> ur_apply_changes -> ur_save_record
 # ==========================================================
-
-
-# $1 = one line of the .data file -> its values go into the array REC.
-# The extra ':' keeps an empty LAST value:  "105:Mona:" -> 105, Mona, (empty)
-ur_split_record() {
-    IFS=: read -r -a REC <<< "$1:"
-}
-
-
-# $1 = the question. Returns 0 for yes, 1 for no.
-ur_ask_yes_no() {
-    local answer
-
-    while true; do
-        IFS= read -r -p "$1 (y/yes or n/no): " answer || { echo; exit 0; }
-        case "${answer,,}" in
-            y|yes) return 0 ;;
-            n|no)  return 1 ;;
-            "")    echo "Error: You didn't answer. Type y/yes or n/no." ;;
-            *)     echo "Error: '$answer' is not a valid answer. Type y/yes or n/no." ;;
-        esac
-    done
-}
-
-
-# Reads the .data file into "rows" and the primary keys into "pk_values".
-# Returns 1 (after an error message) if the file cannot be used.
-ur_load_records() {
-    local line
-    local n=0
-
-    rows=()
-    pk_values=()
-
-    if [[ ! -f "$data_file" || ! -r "$data_file" || ! -w "$data_file" ]]; then
-        echo "Error: The data file of '$selected_table' is missing, unreadable or read-only."
-        return 1
-    fi
-
-    # "|| [[ -n $line ]]" also reads a last line without a line ending
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        n=$((n + 1))
-        ur_split_record "$line"
-
-        if (( ${#REC[@]} != ${#col_names[@]} )); then
-            echo "Error: Line $n of '$selected_table' has ${#REC[@]} value(s), but the table has ${#col_names[@]} column(s)."
-            return 1
-        fi
-
-        rows+=("$line")
-        pk_values+=("${REC[pk_index - 1]}")
-    done < "$data_file"
-
-    return 0
-}
 
 
 # $1 = title, the rest = positions of the records to show (none = all records).
@@ -105,93 +51,12 @@ ur_show_table() {
     echo
 
     for position in "${list[@]}"; do
-        ur_split_record "${rows[position]}"
+        cm_split_record "${rows[position]}"
         printf "%s\t" "$((position + 1))"
         for (( i = 0; i < ${#col_names[@]}; i++ )); do
             printf "%s\t" "${REC[i]:-NULL}"
         done
         echo
-    done
-}
-
-
-# The user types column numbers or names separated by commas: 2,4  or  name,salary
-# The chosen columns go into "columns" (in the table's order).
-# Returns 1 if the user typed 0 (back).
-ur_choose_columns() {
-    local i item index raw bad
-    local items=()
-    local chosen=()                   # chosen[2]="yes" = column 2 already chosen
-    local column_count=${#col_names[@]}
-
-    while true; do
-        echo
-        echo "Columns:"
-        for (( i = 0; i < column_count; i++ )); do
-            if (( i + 1 == pk_index )); then
-                echo "  $((i + 1))) ${col_names[i]} ${col_types[i]} (Primary Key)"
-            else
-                echo "  $((i + 1))) ${col_names[i]} ${col_types[i]}"
-            fi
-        done
-
-        IFS= read -r -p "Enter column numbers or names separated by commas, e.g. 2,4 or name,salary (0 to go back): " raw || { echo; exit 0; }
-        read -r raw <<< "$raw"                    # remove spaces around the input
-
-        if [[ -z "$raw" ]]; then
-            echo "Error: You didn't select any column."
-            continue
-        fi
-        [[ "$raw" == "0" ]] && return 1
-
-        # the extra ',' keeps an empty last item, so "2," is an error
-        IFS=',' read -r -a items <<< "$raw,"
-        chosen=()
-        bad=0
-
-        for item in "${items[@]}"; do
-            read -r item <<< "$item"              # remove spaces around the item
-            index=-1
-
-            case "$item" in
-                "")
-                    echo "Error: Empty item in the list."
-                    bad=1; break ;;
-                *[!0-9]*)                         # not only digits -> a column name
-                    for (( i = 0; i < column_count; i++ )); do
-                        if [[ "${col_names[i],,}" == "${item,,}" ]]; then
-                            index=$i; break
-                        fi
-                    done
-                    if (( index < 0 )); then
-                        echo "Error: Column '$item' does not exist."
-                        bad=1; break
-                    fi ;;
-                0?*|??????????*)                  # leading zero or too long
-                    echo "Error: '$item' is not a valid column number."
-                    bad=1; break ;;
-                *)
-                    if (( item < 1 || item > column_count )); then
-                        echo "Error: Column number '$item' is not in the list."
-                        bad=1; break
-                    fi
-                    index=$((item - 1)) ;;
-            esac
-
-            if [[ "${chosen[index]}" == "yes" ]]; then
-                echo "Error: Column '${col_names[index]}' was selected more than once."
-                bad=1; break
-            fi
-            chosen[index]="yes"
-        done
-
-        (( bad )) && continue
-
-        columns=()
-        for (( i = 0; i < column_count; i++ )); do
-            [[ "${chosen[i]}" == "yes" ]] && columns+=("$i")
-        done
-        return 0
     done
 }
 
@@ -218,7 +83,7 @@ ur_ask_value() {
                 echo "Error: The primary key cannot be empty or NULL."
                 continue
             fi
-            if ur_ask_yes_no "Set this column to NULL?"; then
+            if cm_ask_yes_no "Set this column to NULL?"; then
                 NEW_VALUE=""
                 return 0
             fi
@@ -271,7 +136,7 @@ ur_apply_changes() {
     changed_rows=0
     new_rows=("${rows[@]}")
     for r in "${match_rows[@]}"; do
-        ur_split_record "${rows[r]}"
+        cm_split_record "${rows[r]}"
         for i in "${columns[@]}"; do
             REC[i]="${NEWREC[i]}"
         done
@@ -302,7 +167,7 @@ ur_apply_changes() {
     fi
 
     # 4) confirm
-    if ! ur_ask_yes_no "Save these changes?"; then
+    if ! cm_ask_yes_no "Save these changes?"; then
         echo "Cancelled. Nothing was changed."
         return 1
     fi
@@ -337,7 +202,7 @@ ur_pick_columns() {
     local i
 
     if [[ "$mode" == "where" ]]; then
-        ur_choose_columns
+        cm_choose_columns
         return
     fi
 
@@ -356,7 +221,7 @@ ur_pick_columns() {
         case "$choice" in
             0) return 1 ;;
             1) columns=("${!col_names[@]}"); return 0 ;;      # all columns: 0 1 2 ...
-            2) ur_choose_columns && return 0 ;;                # 0 there = back to this menu
+            2) cm_choose_columns && return 0 ;;                # 0 there = back to this menu
         esac
     done
 }
@@ -368,7 +233,7 @@ ur_pick_columns() {
 ur_update_records() {
     local result
 
-    ur_split_record "${rows[match_rows[0]]}"
+    cm_split_record "${rows[match_rows[0]]}"
     CUR=("${REC[@]}")                  # the first matched record (old values)
 
     while true; do
@@ -419,7 +284,7 @@ ur_pick_records() {
         2)  wh_ask_conditions || return 2
             match_rows=()
             for (( i = 0; i < ${#rows[@]}; i++ )); do
-                ur_split_record "${rows[i]}"
+                cm_split_record "${rows[i]}"
                 wh_row_matches && match_rows+=("$i")
             done
             echo
@@ -468,7 +333,7 @@ update_rows() {
         # (the file is read again every time, so the table is always up to date)
         while true; do
             check_database || break
-            ur_load_records || break
+            cm_load_records || break
             if (( ${#rows[@]} == 0 )); then
                 echo "Table '$selected_table' has no records. Insert some records first."
                 break
@@ -480,7 +345,7 @@ update_rows() {
             (( result == 2 )) && continue      # ask again
 
             if ur_update_records; then
-                ur_ask_yes_no "Do you want to update another record?" || return
+                cm_ask_yes_no "Do you want to update another record?" || return
             fi
         done
     done
