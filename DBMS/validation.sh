@@ -134,28 +134,30 @@ ensure_permission() {
 }
 
 
-# Reads a number (1 to $1) into $choice.
+# Reads a number (from $3 to $1) into $choice.
 # $2 = the question to show (optional, default is the menu question)
+# $3 = the lowest allowed number (optional, default is 1; use 0 when "0 = Back")
 # Returns 1 (after printing an error) if the input is invalid.
 read_menu_choice() {
     local max="$1" raw
-    local prompt="${2:-Enter your choice [1-$max]: }"
+    local min="${3:-1}"
+    local prompt="${2:-Enter your choice [$min-$max]: }"
     IFS= read -r -p "$prompt" raw || { echo; exit 0; }
 
     if [[ -z "$raw" ]]; then
-        echo "Error: You didn't enter anything. Type a number from 1 to $max."
+        echo "Error: You didn't enter anything. Type a number from $min to $max."
     elif [[ "$raw" =~ ^[[:space:]]+$ ]]; then
-        echo "Error: Input cannot be only spaces. Type a number from 1 to $max."
+        echo "Error: Input cannot be only spaces. Type a number from $min to $max."
     elif [[ "$raw" =~ [[:space:]] ]]; then
-        echo "Error: Input cannot contain spaces. Type a single number from 1 to $max."
+        echo "Error: Input cannot contain spaces. Type a single number from $min to $max."
     elif (( ${#raw} > 10 )); then
-        echo "Error: Input is too long. Type a single number from 1 to $max."
+        echo "Error: Input is too long. Type a single number from $min to $max."
     elif [[ ! "$raw" =~ ^[$DIGITS]+$ ]]; then
-        echo "Error: '$raw' is not a valid choice. Use English digits only (1-$max), no letters or symbols."
+        echo "Error: '$raw' is not a valid choice. Use English digits only ($min-$max), no letters or symbols."
     elif [[ "$raw" =~ ^0[$DIGITS]+$ ]]; then
         echo "Error: '$raw' has leading zeros. Type the number plainly (e.g. 1)."
-    elif (( raw < 1 || raw > max )); then
-        echo "Error: '$raw' is out of range. Choose a number between 1 and $max."
+    elif (( raw < min || raw > max )); then
+        echo "Error: '$raw' is out of range. Choose a number between $min and $max."
     else
         choice="$raw"
         return 0
@@ -286,13 +288,18 @@ find_listed_name() {
 # Asks the user to pick one item of ORDERED_NAMES by its NUMBER or its NAME.
 # Asks again until the input is valid and the item exists.
 # $1 = what is picked: "Database" or "Table"   $2 = the question to show
+# $3 = "back" (optional): typing 0 is then allowed and returns 2 (= go back)
 # Puts the real name (as stored on disk) in $picked.
 picked=""
 pick_from_list() {
-    local kind="$1" prompt="$2" raw found
+    local kind="$1" prompt="$2" allow_back="$3" raw found
 
     while true; do
         IFS= read -r -p "$prompt" raw || { echo; exit 0; }
+
+        if [[ "$allow_back" == "back" && "$raw" == "0" ]]; then
+            return 2
+        fi
 
         # a number from the list (names can never be only digits, so this is not ambiguous)
         if [[ "$raw" =~ ^[$DIGITS]+$ ]]; then
