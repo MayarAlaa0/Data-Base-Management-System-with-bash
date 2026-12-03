@@ -4,7 +4,7 @@
 #  This file is loaded by main.sh with "source", so it can use:
 #    DB_ROOT, current_db, validate_name, ensure_permission,
 #    pick_from_list, merge_order, print_names, find_listed_name (validation.sh),
-#    check_database, MAX_COLUMNS (tables.sh)
+#    check_database, MAX_COLUMNS (tables.sh), cm_ask_yes_no (common.sh)
 #
 #  load_tables      - finds the valid tables and fills ORDERED_NAMES (A-Z)
 #  list_tables      - Database Menu option 2
@@ -111,7 +111,7 @@ list_tables() {
 
 # ---------- 3) Drop Table ----------
 drop_table() {
-    local existing answer leftover db_dir="$DB_ROOT/$current_db"
+    local existing leftover db_dir="$DB_ROOT/$current_db"
 
     echo
     echo "=== Drop Table ==="
@@ -129,16 +129,7 @@ drop_table() {
     pick_from_list "Table" "Enter table number or name to drop: "
     existing="$picked"
 
-    # ask again until the answer is y or n
-    while true; do
-        IFS= read -r -p "Drop table '$existing' and ALL its data permanently? (y/yes or n/no): " answer || { echo; exit 0; }
-        case "$answer" in
-            y|Y|yes|YES|Yes) break ;;
-            n|N|no|NO|No) echo "Cancelled. Nothing was deleted."; return ;;
-            "")           echo "Error: You didn't answer. Type y/yes or n/no." ;;
-            *)            echo "Error: '$answer' is not a valid answer. Type y/yes or n/no." ;;
-        esac
-    done
+    cm_ask_yes_no "Drop table '$existing' and ALL its data permanently?" || { echo "Cancelled. Nothing was deleted."; return; }
 
     # things may have changed while the user was answering
     check_database || return

@@ -2,7 +2,8 @@
 # ==========================================================
 #  Database operations: Create / List / Connect / Drop
 #  Loaded by main.sh with "source", so it can use:
-#    DB_ROOT, current_db, validate_name, ensure_permission, MAX_NAME_LEN, database_menu
+#    DB_ROOT, current_db, validate_name, ensure_permission, MAX_NAME_LEN, database_menu,
+#    pick_from_list (validation.sh), cm_ask_yes_no (common.sh)
 #  A wrong input (bad name, name not found, bad answer) shows an error
 #  and asks again. Only a system problem (a permission that cannot be
 #  added, a failed mkdir/rm) goes back to the Main Menu.
@@ -65,7 +66,7 @@ list_databases() {
 
 # ---------- 4) Drop Database ----------
 drop_database() {
-    local dbs existing answer
+    local dbs existing
 
     echo
     echo "=== Drop Database ==="
@@ -84,16 +85,7 @@ drop_database() {
     pick_from_list "Database" "Enter database number or name to drop: "
     existing="$picked"
 
-    # ask again until the answer is y/yes or n/no
-    while true; do
-        IFS= read -r -p "Drop '$existing' and ALL its tables permanently? (y/yes or n/no): " answer || { echo; exit 0; }
-        case "$answer" in
-            y|Y|yes|YES|Yes) break ;;
-            n|N|no|NO|No) echo "Cancelled. Nothing was deleted."; return ;;
-            "")           echo "Error: You didn't answer. Type y/yes or n/no." ;;
-            *)            echo "Error: '$answer' is not a valid answer. Type y/yes or n/no." ;;
-        esac
-    done
+    cm_ask_yes_no "Drop '$existing' and ALL its tables permanently?" || { echo "Cancelled. Nothing was deleted."; return; }
 
     # deleting needs write permission on both folders
     ensure_permission "$DB_ROOT" wx || return
