@@ -20,12 +20,13 @@
 #  Add Column makes its first column, and that column becomes the primary key.
 #
 #  Every change is built in memory first, then written to temporary files and
-#  moved over the originals. If something fails the original files are restored.
+#  moved over the originals. The originals are only replaced after the
+#  temporary files were written successfully.
 #
 #  Shared variables (declared "local" in alter_table or in the operation):
 #    data_file, rows, pk_values, REC, columns   used by the functions of common.sh
 #    n_names, n_types, n_pk   the NEW structure (used by at_meta_text / at_save)
-#    new_rows                 the NEW data lines (used by at_save)
+#    new_rows                 the NEW data lines (used by at_rows_text / at_save)
 # ==========================================================
 
 at_new_name=""
@@ -42,10 +43,11 @@ at_ask_new_name() {
         validate_name "$name" "Column" || continue
         taken=0
         for (( i = 0; i < ${#col_names[@]}; i++ )); do
-            (( i == skip )) && continue
-            [[ "${col_names[i],,}" == "${name,,}" ]] && taken=1
+            if (( i != skip )) && [[ "${col_names[i],,}" == "${name,,}" ]]; then
+                taken=1
+            fi
         done
-        if (( taken )); then
+        if (( taken == 1 )); then
             echo "Error: Column '$name' already exists (names are not case-sensitive)."
             continue
         fi
@@ -55,72 +57,80 @@ at_ask_new_name() {
 }
 
 
-# Builds the text of the new .meta file from n_names, n_types and n_pk
+# Prints the text of the new .meta file (from n_names, n_types and n_pk).
 at_meta_text() {
-    local i key text=""
+    local i key
     for (( i = 0; i < ${#n_names[@]}; i++ )); do
-        key="no"
-        (( i + 1 == n_pk )) && key="yes"
-        text+="${n_names[i]}:${n_types[i]}:$key"$'\n'
+        if (( i + 1 == n_pk )); then key="yes"; else key="no"; fi
+        echo "${n_names[i]}:${n_types[i]}:$key"
     done
-    printf '%s' "$text"
 }
 
 
-# Saves the new structure (n_names, n_types, n_pk) and, if $1 = 1, the new
-# records (new_rows). The files are written as temporary files first.
-# If anything fails the original files are put back.
+# Prints the new data lines (new_rows), one per line. Prints nothing if there are no rows.
+at_rows_text() {
+    local line
+    for line in "${new_rows[@]}"; do
+        printf '%s\n' "$line"            # not echo: a line like "-n" would be lost
+    done
+}
+
+
+# Saves the new structure (n_names, n_types, n_pk) and, if $1 = 1, the new records (new_rows).
+# Step 1: write the new content to temporary files (the originals are not touched).
+# Step 2: move the temporary files over the originals.
 # Returns 0 on success, 1 on failure (after an error message).
 at_save() {
-    local with_data="$1"
+    local with_data="$1" ok=1
     local dir="$DB_ROOT/$current_db"
     local meta="$dir/$selected_table.meta"
     local data="$dir/$selected_table.data"
-    local tmp_meta="$dir/.$selected_table.meta.alt.tmp"
-    local tmp_data="$dir/.$selected_table.data.alt.tmp"
-    local bak_meta="$dir/.$selected_table.meta.alt.bak"
-    local bak_data="$dir/.$selected_table.data.alt.bak"
-    local restored=1
+    local tmp_meta="$dir/.$selected_table.meta.tmp"
+    local tmp_data="$dir/.$selected_table.data.tmp"
 
     check_database || return 1
 
-    if {
-        at_meta_text > "$tmp_meta" &&
-        chmod --reference="$meta" -- "$tmp_meta" &&
-        cp -p -- "$meta" "$bak_meta" &&
-        cp -p -- "$data" "$bak_data" &&
-        if (( with_data )); then
-            if (( ${#new_rows[@]} > 0 )); then
-                printf '%s\n' "${new_rows[@]}" > "$tmp_data"
-            else
-                : > "$tmp_data"
-            fi &&
-            chmod --reference="$data" -- "$tmp_data" &&
-            mv -- "$tmp_data" "$data"
-        fi &&
-        mv -- "$tmp_meta" "$meta"
-    } 2>/dev/null; then
-        rm -f -- "$bak_meta" "$bak_data" 2>/dev/null
-        return 0
+    # 1) write the temporary files (same permissions as the originals)
+    if ! at_meta_text > "$tmp_meta" 2>/dev/null; then
+        ok=0
+    elif ! chmod --reference="$meta" -- "$tmp_meta" 2>/dev/null; then
+        ok=0
     fi
 
-    # failed: put the originals back
-    if [[ -f "$bak_meta" ]]; then mv -f -- "$bak_meta" "$meta" 2>/dev/null || restored=0; fi
-    if [[ -f "$bak_data" ]]; then mv -f -- "$bak_data" "$data" 2>/dev/null || restored=0; fi
-    rm -f -- "$tmp_meta" "$tmp_data" 2>/dev/null
-    if (( restored )); then
-        echo "Error: Failed to alter table '$selected_table'. The original files were restored."
-    else
-        echo "Error: Failed to alter table '$selected_table', and the original files could not be fully restored."
-        echo "       Backup files (.alt.bak) may still be in '$dir'. Check the table before using it."
+    if (( ok == 1 && with_data == 1 )); then
+        if ! at_rows_text > "$tmp_data" 2>/dev/null; then
+            ok=0
+        elif ! chmod --reference="$data" -- "$tmp_data" 2>/dev/null; then
+            ok=0
+        fi
     fi
-    return 1
+
+    if (( ok == 0 )); then
+        rm -f -- "$tmp_meta" "$tmp_data" 2>/dev/null
+        echo "Error: Failed to alter table '$selected_table'. Nothing was changed."
+        return 1
+    fi
+
+    # 2) replace the originals
+    if (( with_data == 1 )); then
+        if ! mv -- "$tmp_data" "$data" 2>/dev/null; then ok=0; fi
+    fi
+    if (( ok == 1 )); then
+        if ! mv -- "$tmp_meta" "$meta" 2>/dev/null; then ok=0; fi
+    fi
+
+    if (( ok == 0 )); then
+        rm -f -- "$tmp_meta" "$tmp_data" 2>/dev/null
+        echo "Error: Failed to save table '$selected_table'. Check the table before using it."
+        return 1
+    fi
+    return 0
 }
 
 
 # ---------- 1) Add Column ----------
 at_add_column() {
-    local count=${#col_names[@]} p type r
+    local count=${#col_names[@]} p type r i line
     local -a n_names n_types new_rows
     local n_pk
 
@@ -145,22 +155,42 @@ at_add_column() {
 
     cm_load_records || return
 
-    n_names=("${col_names[@]:0:p-1}" "$at_new_name" "${col_names[@]:p-1}")
-    n_types=("${col_types[@]:0:p-1}" "$type"        "${col_types[@]:p-1}")
+    # the new structure: the old columns with the new one put at position p
+    n_names=()
+    n_types=()
+    for (( i = 0; i <= count; i++ )); do
+        if (( i == p - 1 )); then
+            n_names+=("$at_new_name")
+            n_types+=("$type")
+        fi
+        if (( i < count )); then
+            n_names+=("${col_names[i]}")
+            n_types+=("${col_types[i]}")
+        fi
+    done
+
     if (( count == 0 )); then
         n_pk=1                                # a table needs exactly one primary key
     elif (( p <= pk_index )); then
-        n_pk=$((pk_index + 1))
+        n_pk=$((pk_index + 1))                # the key moved one place to the right
     else
         n_pk=$pk_index
     fi
 
     # old records get NULL (empty) in the new column
     new_rows=()
-    for r in "${!rows[@]}"; do
+    for (( r = 0; r < ${#rows[@]}; r++ )); do
         cm_split_record "${rows[r]}"
-        REC=("${REC[@]:0:p-1}" "" "${REC[@]:p-1}")
-        new_rows+=("$(IFS=:; printf '%s' "${REC[*]}")")
+        line=""
+        for (( i = 0; i <= count; i++ )); do
+            if (( i == p - 1 )); then
+                line+=":"                     # the new empty value
+            fi
+            if (( i < count )); then
+                line+=":${REC[i]}"
+            fi
+        done
+        new_rows+=("${line:1}")               # remove the first ':'
     done
 
     echo
@@ -177,7 +207,7 @@ at_add_column() {
 
 # ---------- 2) Drop Column ----------
 at_drop_column() {
-    local r idx name
+    local r i idx name line
     local -a n_names n_types new_rows
     local n_pk
 
@@ -198,16 +228,32 @@ at_drop_column() {
 
     cm_load_records || return
 
-    n_names=("${col_names[@]:0:idx}" "${col_names[@]:idx+1}")
-    n_types=("${col_types[@]:0:idx}" "${col_types[@]:idx+1}")
-    n_pk=$pk_index
-    (( idx + 1 < pk_index )) && n_pk=$((pk_index - 1))
+    # the new structure: every column except the dropped one
+    n_names=()
+    n_types=()
+    for (( i = 0; i < ${#col_names[@]}; i++ )); do
+        if (( i != idx )); then
+            n_names+=("${col_names[i]}")
+            n_types+=("${col_types[i]}")
+        fi
+    done
 
+    n_pk=$pk_index
+    if (( idx + 1 < pk_index )); then
+        n_pk=$((pk_index - 1))                # the key moved one place to the left
+    fi
+
+    # every record without the value of the dropped column
     new_rows=()
-    for r in "${!rows[@]}"; do
+    for (( r = 0; r < ${#rows[@]}; r++ )); do
         cm_split_record "${rows[r]}"
-        REC=("${REC[@]:0:idx}" "${REC[@]:idx+1}")
-        new_rows+=("$(IFS=:; printf '%s' "${REC[*]}")")
+        line=""
+        for (( i = 0; i < ${#col_names[@]}; i++ )); do
+            if (( i != idx )); then
+                line+=":${REC[i]}"
+            fi
+        done
+        new_rows+=("${line:1}")               # remove the first ':'
     done
 
     echo
@@ -236,7 +282,8 @@ at_rename_column() {
         echo "The new name is the same as the old one. Nothing was changed."; return
     fi
 
-    n_names=("${col_names[@]}"); n_names[idx]="$at_new_name"
+    n_names=("${col_names[@]}")
+    n_names[idx]="$at_new_name"
     n_types=("${col_types[@]}")
     n_pk=$pk_index
 
@@ -249,7 +296,7 @@ at_rename_column() {
 # ---------- 4) Change Column Datatype ----------
 at_change_type() {
     local idx old_type new_type name r v bad=0 shown=0
-    local -a n_names n_types new_rows
+    local -a n_names n_types
     local n_pk
 
     echo
@@ -266,10 +313,10 @@ at_change_type() {
 
     # string -> integer: every existing value must be a valid integer
     if [[ "$new_type" == "integer" ]]; then
-        for r in "${!rows[@]}"; do
+        for (( r = 0; r < ${#rows[@]}; r++ )); do
             cm_split_record "${rows[r]}"
             v="${REC[idx]}"
-            [[ -z "$v" ]] && continue                      # NULL is always fine
+            if [[ -z "$v" ]]; then continue; fi           # NULL is always fine
             if ! validate_value "$v" "integer" "$name" > /dev/null; then
                 bad=$((bad + 1))
                 if (( shown < 5 )); then
@@ -284,10 +331,11 @@ at_change_type() {
         fi
     fi
 
+    # only the .meta changes: the values in .data stay the same text
     n_names=("${col_names[@]}")
-    n_types=("${col_types[@]}"); n_types[idx]="$new_type"
+    n_types=("${col_types[@]}")
+    n_types[idx]="$new_type"
     n_pk=$pk_index
-    new_rows=("${rows[@]}")                                # values stay the same text
 
     cm_ask_yes_no "Change '$name' from $old_type to $new_type?" || { echo "Cancelled. Nothing was changed."; return; }
 
@@ -297,9 +345,8 @@ at_change_type() {
 
 # ---------- 5) Change Primary Key ----------
 at_change_pk() {
-    local idx name r v
-    local -A seen=()
-    local -a n_names n_types
+    local idx name r j v
+    local -a values n_names n_types
     local n_pk
 
     echo
@@ -315,19 +362,23 @@ at_change_pk() {
 
     cm_load_records || return
 
-    # the new key: no NULL, no duplicates
-    for r in "${!rows[@]}"; do
+    # the new key: no NULL, no duplicates.
+    # values[j] = the value of row j+1, compared with every row before it.
+    values=()
+    for (( r = 0; r < ${#rows[@]}; r++ )); do
         cm_split_record "${rows[r]}"
         v="${REC[idx]}"
         if [[ -z "$v" ]]; then
             echo "Error: Row $((r + 1)) has NULL in '$name'. A primary key cannot have NULL values."
             return
         fi
-        if [[ -n "${seen[x$v]}" ]]; then
-            echo "Error: The value '$v' is repeated in '$name' (rows ${seen[x$v]} and $((r + 1))). A primary key must be unique."
-            return
-        fi
-        seen[x$v]=$((r + 1))
+        for (( j = 0; j < r; j++ )); do
+            if [[ "${values[j]}" == "$v" ]]; then
+                echo "Error: The value '$v' is repeated in '$name' (rows $((j + 1)) and $((r + 1))). A primary key must be unique."
+                return
+            fi
+        done
+        values+=("$v")
     done
 
     n_names=("${col_names[@]}")
@@ -363,21 +414,25 @@ at_rename_table() {
     cm_ask_yes_no "Rename table '$old' to '$new'?" || { echo "Cancelled. Nothing was changed."; return; }
 
     check_database || return
-    if mv -- "$dir/$old.data" "$dir/$new.data" 2>/dev/null; then
-        if mv -- "$dir/$old.meta" "$dir/$new.meta" 2>/dev/null; then
-            selected_table="$new"
-            echo "Done: Table '$old' renamed to '$new'."
-            return
-        fi
-        if mv -- "$dir/$new.data" "$dir/$old.data" 2>/dev/null; then     # roll back
-            echo "Error: Failed to rename table '$old'. Nothing was changed."
-        else
-            echo "Error: Failed to rename table '$old', and the data file could not be moved back."
-            echo "       The files may now be named '$new.data' and '$old.meta'. Check the database folder."
-        fi
+
+    if ! mv -- "$dir/$old.data" "$dir/$new.data" 2>/dev/null; then
+        echo "Error: Failed to rename table '$old'. Nothing was changed."
         return
     fi
-    echo "Error: Failed to rename table '$old'. Nothing was changed."
+
+    if mv -- "$dir/$old.meta" "$dir/$new.meta" 2>/dev/null; then
+        selected_table="$new"
+        echo "Done: Table '$old' renamed to '$new'."
+        return
+    fi
+
+    # the .meta could not be renamed: give the .data its old name back
+    if mv -- "$dir/$new.data" "$dir/$old.data" 2>/dev/null; then
+        echo "Error: Failed to rename table '$old'. Nothing was changed."
+    else
+        echo "Error: Failed to rename table '$old', and the data file could not be moved back."
+        echo "       The files may now be named '$new.data' and '$old.meta'. Check the database folder."
+    fi
 }
 
 
@@ -420,7 +475,7 @@ alter_table() {
         read_menu_choice 6 "Enter your choice [0-6]: " 0 || continue
 
         # a table with no columns can only get a column or a new name
-        if (( ${#col_names[@]} == 0 )) && [[ "$choice" =~ ^[2-5]$ ]]; then
+        if (( ${#col_names[@]} == 0 && choice >= 2 && choice <= 5 )); then
             echo "Error: The table has no columns yet. Use option 1 (Add Column) first."
             continue
         fi
