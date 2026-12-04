@@ -11,7 +11,7 @@
 #    <table>.data   the rows, one per line, values separated by ':'
 #                   (an empty value = NULL, never in the primary key)
 #  Insert is in insert.sh, List Tables / Drop Table in list_drop.sh and
-#  Update Table in update_rows.sh (all loaded by main.sh too).
+#  Update Table in update_rows.sh. Delete From Table is loaded below.
 #  Select From Table is in select.sh, Alter Table in alter_table.sh.
 #  Any error prints a message and goes back to the Database Menu.
 # ==========================================================
@@ -320,3 +320,10 @@ database_menu() {
         esac
     done
 }
+
+# Load Delete From Table after the table functions are defined.
+source "$(dirname "${BASH_SOURCE[0]}")/delete_rows.sh" || {
+    echo "Error: Failed to load delete_rows.sh."
+    return 1
+}
+
