@@ -2,8 +2,9 @@
 # ==========================================================
 #  Table operations for the connected database
 #  This file is loaded by main.sh with "source", so it can use:
-#    DB_ROOT, current_db, read_menu_choice, validate_name,
-#    ensure_permission, MAX_NAME_LEN
+#    DB_ROOT, current_db, read_menu_choice, validate_name, ensure_permission,
+#    MAX_NAME_LEN, pick_from_list, print_names, ORDERED_NAMES   (validation.sh)
+#    cm_ask_yes_no, cm_choose_columns                           (common.sh)
 #
 #  A table is two files inside its database folder:
 #    <table>.meta   one line per column ->  name:type:primary_key(yes/no)
@@ -11,7 +12,7 @@
 #                   (an empty value = NULL, never in the primary key)
 #  Insert is in insert.sh, List Tables / Drop Table in list_drop.sh and
 #  Update Table in update_rows.sh (all loaded by main.sh too).
-#  Select From Table is in select.sh.
+#  Select From Table is in select.sh, Alter Table in alter_table.sh.
 #  Any error prints a message and goes back to the Database Menu.
 # ==========================================================
 
@@ -51,33 +52,56 @@ check_database() {
 }
 
 # $1 = table name, $2 = content of the .meta file
-# Writes temporary files first, so a failure leaves nothing half-created
+# Step 1: write the two files as temporary files.
+# Step 2: move them to their real names.
+# If something fails, everything that was made is removed (the table is new,
+# so nothing old can be lost).
 save_table() {
-    local table="$1" content="$2"
+    local table="$1" content="$2" ok=1
     local path="$DB_ROOT/$current_db/$table"
-    local tmp_meta="$DB_ROOT/$current_db/.$table.meta.tmp"
-    local tmp_data="$DB_ROOT/$current_db/.$table.data.tmp"
+    local tmp_meta="$DB_ROOT/$current_db/.$table.meta.new.tmp"
+    local tmp_data="$DB_ROOT/$current_db/.$table.data.new.tmp"
 
-    if {
-        printf '%s' "$content" > "$tmp_meta" &&
-        chmod u+rwx "$tmp_meta" &&
-        : > "$tmp_data" &&
-        chmod u+rwx "$tmp_data" &&
-        mv -- "$tmp_data" "$path.data" &&
-        mv -- "$tmp_meta" "$path.meta"
-    } 2>/dev/null; then
-        return 0
+    # 1) the temporary files
+    if ! printf '%s' "$content" > "$tmp_meta" 2>/dev/null; then
+        ok=0
+    elif ! : > "$tmp_data" 2>/dev/null; then
+        ok=0
+    elif ! chmod u+rwx -- "$tmp_meta" "$tmp_data" 2>/dev/null; then
+        ok=0
     fi
 
-    # something failed: remove whatever was made
-    rm -f -- "$tmp_meta" "$tmp_data" "$path.data" "$path.meta" 2>/dev/null
+    # 2) the real names
+    if (( ok == 1 )); then
+        if ! mv -- "$tmp_data" "$path.data" 2>/dev/null; then
+            ok=0
+        elif ! mv -- "$tmp_meta" "$path.meta" 2>/dev/null; then
+            ok=0
+        fi
+    fi
+
+    if (( ok == 0 )); then
+        rm -f -- "$tmp_meta" "$tmp_data" "$path.data" "$path.meta" 2>/dev/null
+        return 1
+    fi
+    return 0
+}
+
+# $1 = a column name. Returns 0 if col_names already has it (letter case is ignored).
+column_name_is_used() {
+    local c
+    for c in "${col_names[@]}"; do
+        if [[ "${c,,}" == "${1,,}" ]]; then return 0; fi
+    done
     return 1
 }
 
 create_table() {
-    local table column type count i key content="" answer more raw pk=""
-    local -a names=() types=()
-    local -A used=()            # column names already taken (lower case)
+    local table column i key content=""
+    # These locals hide the structure of the last used table and let the common
+    # functions (cm_choose_columns -> cm_show_structure) work on the table being built.
+    local selected_table="" pk_index=0
+    local -a col_names=() col_types=() columns=()
 
     echo
     echo "=== Create Table ==="
@@ -94,17 +118,18 @@ create_table() {
         table_name_is_free "$table" || continue
         break
     done
+    selected_table="$table"
 
     # columns: ask for one column, then ask if the user wants another one
     while true; do
         echo
-        echo "--- Column $(( ${#names[@]} + 1 )) ---"
+        echo "--- Column $(( ${#col_names[@]} + 1 )) ---"
 
         # ask again until the column name is valid and not a duplicate
         while true; do
             IFS= read -r -p "Enter column name: " column || { echo; exit 0; }
             validate_name "$column" "Column" || continue
-            if [[ -n "${used[${column,,}]}" ]]; then
+            if column_name_is_used "$column"; then
                 echo "Error: Column '$column' is duplicated (names are not case-sensitive)."
                 continue
             fi
@@ -112,76 +137,30 @@ create_table() {
         done
 
         # ask again until the datatype choice is valid
-        while true; do
-            echo "  1) integer   2) string"
-            read_menu_choice 2 "Choose datatype [1-2]: " && break
-        done
-        case "$choice" in
-            1) type="integer" ;;
-            2) type="string" ;;
-        esac
+        echo "  1) integer   2) string"
+        until read_menu_choice 2 "Choose datatype [1-2]: "; do :; done
 
-        used[${column,,}]=1
-        names+=("$column")
-        types+=("$type")
+        col_names+=("$column")
+        if [[ "$choice" == "1" ]]; then col_types+=("integer"); else col_types+=("string"); fi
 
         # stop at the maximum number of columns
-        if (( ${#names[@]} >= MAX_COLUMNS )); then
+        if (( ${#col_names[@]} >= MAX_COLUMNS )); then
             echo "Note: Maximum of $MAX_COLUMNS columns reached."
             break
         fi
 
-        # ask again until the answer is y/yes or n/no
-        while true; do
-            IFS= read -r -p "Add another column? (y/yes or n/no): " answer || { echo; exit 0; }
-            case "${answer,,}" in
-                y|yes) more=1; break ;;
-                n|no)  more=0; break ;;
-                "")    echo "Error: You didn't answer. Type y/yes or n/no." ;;
-                *)     echo "Error: '$answer' is not a valid answer. Type y/yes or n/no." ;;
-            esac
-        done
-        (( more )) || break
+        cm_ask_yes_no "Add another column?" || break
     done
 
-    # primary key (exactly one of the columns created above)
-    count="${#names[@]}"
+    # primary key: exactly one of the columns created above (0 = cancel)
     echo
-    echo "Columns:"
-    for (( i = 0; i < count; i++ )); do
-        echo "  $((i + 1))) ${names[i]} (${types[i]})"
-    done
+    echo "Choose the primary key column."
+    cm_choose_columns one || { echo "Cancelled. Table '$table' was not created."; return; }
+    pk_index=$(( columns[0] + 1 ))
 
-    # ask again until the user enters a valid column number or column name
-    while [[ -z "$pk" ]]; do
-        IFS= read -r -p "Choose the primary key column (number 1-$count or name): " raw || { echo; exit 0; }
-
-        if [[ -z "$raw" ]]; then
-            echo "Error: You didn't enter anything. Type a column number (1-$count) or a column name."
-        elif [[ "$raw" =~ [[:space:]] ]]; then
-            echo "Error: Input cannot contain spaces. Type a column number (1-$count) or a column name."
-        elif [[ "$raw" =~ ^[$DIGITS]+$ ]]; then
-            if (( ${#raw} > 10 )) || (( 10#$raw < 1 || 10#$raw > count )); then
-                echo "Error: '$raw' is not in the columns list. Choose a number between 1 and $count."
-            else
-                pk=$(( 10#$raw ))
-            fi
-        else
-            # match a column name (letter case is ignored)
-            for (( i = 0; i < count; i++ )); do
-                if [[ "${names[i],,}" == "${raw,,}" ]]; then
-                    pk=$(( i + 1 ))
-                    break
-                fi
-            done
-            [[ -z "$pk" ]] && echo "Error: Column '$raw' does not exist. Choose a number (1-$count) or a name from the list."
-        fi
-    done
-
-    for (( i = 0; i < count; i++ )); do
-        key="no"
-        (( i + 1 == pk )) && key="yes"
-        content+="${names[i]}:${types[i]}:$key"$'\n'
+    for (( i = 0; i < ${#col_names[@]}; i++ )); do
+        if (( i + 1 == pk_index )); then key="yes"; else key="no"; fi
+        content+="${col_names[i]}:${col_types[i]}:$key"$'\n'
     done
 
     # check again: things may have changed while the user was typing
@@ -196,7 +175,7 @@ create_table() {
 }
 
 
-# ---------- 4) Insert Into Table ----------
+# ---------- Table helpers----------
 
 selected_table=""      # table chosen by select_table
 col_names=()           # filled by load_table_meta: column names, in order
@@ -212,59 +191,29 @@ list_table_names() {
         sed 's/\.[^.]*$//' | sort -u
 }
 
-# Shows the tables and asks for a table number or name until it is valid and exists.
-# Puts the table name (as stored on disk) in $selected_table.
+# Shows ALL the tables (damaged ones too, so they can be reported when chosen)
+# and asks for a table number or name. Puts the name in $selected_table.
 # Returns 1 (after printing a message) if there is no table to choose.
 select_table() {
-    local tables name t
-    local -a list=()
-
-    tables=$(list_table_names)
-    if [[ -z "$tables" ]]; then
+    mapfile -t ORDERED_NAMES < <(list_table_names)
+    if (( ${#ORDERED_NAMES[@]} == 0 )); then
         echo "No tables found in '$current_db'. Create one first (option 1)."; return 1
     fi
-    mapfile -t list <<< "$tables"
 
-    echo "$tables" | nl -w3 -s') '
+    print_names
     echo
-
-    while true; do
-        IFS= read -r -p "Enter table number or name: " name || { echo; exit 0; }
-
-        # a menu number (table names can never be only digits, so this is not ambiguous)
-        if [[ "$name" =~ ^[$DIGITS]+$ ]]; then
-            if [[ "$name" =~ ^0[$DIGITS]+$ ]]; then
-                echo "Error: '$name' has leading zeros. Type the number plainly (e.g. 1)."
-            elif (( ${#name} > 10 )) || (( 10#$name < 1 || 10#$name > ${#list[@]} )); then
-                echo "Error: '$name' is not in the table list. Choose a number between 1 and ${#list[@]}."
-            else
-                selected_table="${list[10#$name - 1]}"
-                return 0
-            fi
-            continue
-        fi
-
-        validate_name "$name" "Table" || continue
-
-        # find the table (letter case is ignored: 'STUDENTS' finds 'students')
-        selected_table=""
-        for t in "${list[@]}"; do
-            if [[ "${t,,}" == "${name,,}" ]]; then selected_table="$t"; break; fi
-        done
-
-        [[ -n "$selected_table" ]] && return 0
-        echo "Error: Table '$name' does not exist."
-    done
+    pick_from_list "Table" "Enter table number or name: "
+    selected_table="$picked"
 }
 
 # $1 = path of the .meta file
 # Fills col_names, col_types and pk_index.
 # Returns 1 (after printing an error) if the file is missing, unreadable or damaged.
-# A valid .meta has one line per column (name:type:key), valid and different
+# A valid .meta has 1 to MAX_COLUMNS lines (name:type:key), valid and different
 # column names, type integer or string, key yes or no, and exactly one "yes".
+# (A Windows line ending "\r" makes the key "yes\r", so such a file is damaged.)
 load_table_meta() {
     local meta="$1" line name type key colons lineno=0 pk_count=0
-    local -A seen=()
 
     col_names=(); col_types=(); pk_index=0
 
@@ -274,7 +223,7 @@ load_table_meta() {
     ensure_permission "$meta" r || return 1
 
     while IFS= read -r line || [[ -n "$line" ]]; do
-        (( ++lineno ))
+        lineno=$((lineno + 1))
 
         colons="${line//[^:]/}"
         if (( ${#colons} != 2 )); then
@@ -284,7 +233,7 @@ load_table_meta() {
 
         if ! validate_name "$name" "Column" > /dev/null; then
             echo "Error: The .meta file of '$selected_table' is damaged (line $lineno: invalid column name '$name')."; return 1
-        elif [[ -n "${seen[${name,,}]}" ]]; then
+        elif column_name_is_used "$name"; then
             echo "Error: The .meta file of '$selected_table' is damaged (line $lineno: column '$name' is duplicated)."; return 1
         elif [[ "$type" != "integer" && "$type" != "string" ]]; then
             echo "Error: The .meta file of '$selected_table' is damaged (line $lineno: unsupported datatype '$type')."; return 1
@@ -292,17 +241,18 @@ load_table_meta() {
             echo "Error: The .meta file of '$selected_table' is damaged (line $lineno: primary key must be yes or no, not '$key')."; return 1
         fi
 
-        seen[${name,,}]=1
         col_names+=("$name")
         col_types+=("$type")
         if [[ "$key" == "yes" ]]; then
             pk_index=$lineno
-            (( ++pk_count ))
+            pk_count=$((pk_count + 1))
         fi
     done < "$meta"
 
     if (( lineno == 0 )); then
         echo "Error: The .meta file of '$selected_table' is empty."; return 1
+    elif (( lineno > MAX_COLUMNS )); then
+        echo "Error: The .meta file of '$selected_table' is damaged ($lineno columns, the maximum is $MAX_COLUMNS)."; return 1
     elif (( pk_count == 0 )); then
         echo "Error: The .meta file of '$selected_table' is damaged (no primary key column)."; return 1
     elif (( pk_count > 1 )); then
@@ -311,17 +261,12 @@ load_table_meta() {
     return 0
 }
 
-# ---------- Insert Into Table ----------
-# pk_exists, report_pk_check and insert_into_table are in insert.sh (loaded by main.sh).
-
-# ---------- List Tables / Drop Table ----------
-# list_tables and drop_table are in list_drop.sh (loaded by main.sh).
-
-# ---------- Update Table ----------
-# update_rows is in update_rows.sh (loaded by main.sh).
-
-# ---------- Select From Table ----------
-# select_from_table is in select.sh (loaded by main.sh after this file).
+# ---------- Insert / List / Drop / Update / Select / Alter ----------
+# insert_into_table            -> insert.sh
+# list_tables, drop_table      -> list_drop.sh
+# update_rows                  -> update_rows.sh
+# select_from_table            -> select.sh
+# alter_table                  -> alter_table.sh
 
 # ---------- Database Menu ----------
 show_database_menu() {
@@ -348,7 +293,7 @@ database_menu() {
 
     while true; do
         show_database_menu
-        read_menu_choice 8 || continue      # invalid input -> show the menu again
+        read_menu_choice 9 || continue      # invalid input -> show the menu again
 
         case "$choice" in
             1) create_table ;;
@@ -356,7 +301,7 @@ database_menu() {
             3) drop_table ;;
             4) insert_into_table ;;
             5) select_from_table ;;
-            6) echo "'Delete From Table' is not implemented yet." ;;
+            6) delete_rows ;;
             7) update_rows ;;
             8) alter_table ;;
             9) echo "Disconnected from '$current_db'."; return ;;

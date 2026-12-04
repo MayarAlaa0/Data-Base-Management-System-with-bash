@@ -2,10 +2,10 @@
 # ==========================================================
 #  Insert Into Table  -  Database Menu option 4
 #  This file is loaded by main.sh with "source". It uses:
-#    DB_ROOT, current_db, DIGITS, validate_value, ensure_permission  (validation.sh)
+#    DB_ROOT, current_db, validate_value, ensure_permission          (validation.sh)
 #    check_database, select_table, load_table_meta, selected_table,
 #    col_names, col_types, pk_index                                  (tables.sh)
-#    cm_ask_yes_no                                                   (common.sh)
+#    cm_ask_yes_no, cm_split_record                                  (common.sh)
 #
 #  Records are added at the end of <table>.data, values separated by ':'.
 #  An empty value = NULL (asked first, never allowed in the primary key).
@@ -13,32 +13,21 @@
 # ==========================================================
 
 
-# $1 = path of the .data file, $2 = primary key column number, $3 = the value
-# Exit status: 0 = a record already has this value in that column
-#              1 = no record has it (also when the file is empty)
-#              2 = the file could not be read
-# The value goes in through the environment (not -v) so awk does not change
-# backslashes, and it is compared as text, so "1" and "1.0" are different.
+# $1 = path of the .data file, $2 = the primary key value.
+# Returns 0 if a record already has this value in the primary key column.
+# The values are compared as text, so "1" and "1.0" are different.
 pk_exists() {
-    PK_VALUE="$3" awk -F':' -v col="$2" '
-        ($col "") == ENVIRON["PK_VALUE"] { found = 1; exit }
-        END { exit (found ? 0 : 1) }
-    ' "$1"
-}
-
-# Tells the user the result of pk_exists. $1 = its exit status, $2 = the value.
-# Returns 0 if the value is free to use, 1 if it is taken or the check failed.
-report_pk_check() {
-    case "$1" in
-        0) echo "Error: Primary key value '$2' already exists in table '$selected_table'. Enter a different value."; return 1 ;;
-        1) return 0 ;;
-        *) echo "Error: Could not read the data file of '$selected_table' to check the primary key."; return 1 ;;
-    esac
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        cm_split_record "$line"
+        if [[ "${REC[pk_index - 1]}" == "$2" ]]; then return 0; fi
+    done < "$1"
+    return 1
 }
 
 insert_into_table() {
-    local meta data i count value line rc old_size
-    local -a values=()
+    local meta data i count value label line old_size
+    local -a values=() REC=()
 
     echo
     echo "=== Insert Into Table ==="
@@ -72,12 +61,11 @@ insert_into_table() {
         # (nothing is written to the file in this loop)
         echo
         for (( i = 0; i < count; i++ )); do
+            label="${col_names[i]} (${col_types[i]})"
+            if (( i + 1 == pk_index )); then label="${col_names[i]} (${col_types[i]}, primary key)"; fi
+
             while true; do
-                if (( i + 1 == pk_index )); then
-                    IFS= read -r -p "Enter ${col_names[i]} (${col_types[i]}, primary key): " value || { echo; exit 0; }
-                else
-                    IFS= read -r -p "Enter ${col_names[i]} (${col_types[i]}): " value || { echo; exit 0; }
-                fi
+                IFS= read -r -p "Enter $label: " value || { echo; exit 0; }
 
                 # empty value: NULL is allowed in every column except the primary key
                 if [[ -z "$value" ]]; then
@@ -101,19 +89,14 @@ insert_into_table() {
 
                 validate_value "$value" "${col_types[i]}" "${col_names[i]}" || continue
 
-                if (( i + 1 == pk_index )); then
-                    pk_exists "$data" "$pk_index" "$value"; rc=$?
-                    report_pk_check "$rc" "$value" || continue
+                if (( i + 1 == pk_index )) && pk_exists "$data" "$value"; then
+                    echo "Error: Primary key value '$value' already exists in table '$selected_table'. Enter a different value."
+                    continue
                 fi
                 break
             done
             values+=("$value")
         done
-
-        # the record must have exactly one value for every column
-        if (( ${#values[@]} != count )); then
-            echo "Error: Expected $count values but got ${#values[@]}. Nothing was inserted."; return
-        fi
 
         # check again: things may have changed while the user was typing
         check_database || return
@@ -121,11 +104,19 @@ insert_into_table() {
             echo "Error: The data file of table '$selected_table' (.data) is missing. Nothing was inserted."; return
         fi
         ensure_permission "$data" rw || return
-        pk_exists "$data" "$pk_index" "${values[pk_index - 1]}"; rc=$?
-        report_pk_check "$rc" "${values[pk_index - 1]}" || { echo "Nothing was inserted."; return; }
+        if pk_exists "$data" "${values[pk_index - 1]}"; then
+            echo "Error: Primary key value '${values[pk_index - 1]}' already exists in table '$selected_table'. Nothing was inserted."
+            return
+        fi
 
-        # write the whole record in one step (values joined with ':')
-        line=$(IFS=:; printf '%s' "${values[*]}")
+        # join the values with ':'
+        line=""
+        for (( i = 0; i < count; i++ )); do
+            line+=":${values[i]}"
+        done
+        line="${line:1}"                  # remove the first ':'
+
+        # write the whole record in one step
         old_size=$(stat -c %s -- "$data")
         if printf '%s\n' "$line" >> "$data" 2>/dev/null; then
             echo "Done: Record inserted into table '$selected_table'."

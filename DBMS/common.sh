@@ -40,7 +40,7 @@ cm_ask_yes_no() {
 
 # Prints the columns of the chosen table with their numbers.
 cm_show_structure() {
-    local i
+    local i mark
 
     echo
     echo "Table '$selected_table' structure:"
@@ -49,11 +49,9 @@ cm_show_structure() {
         return
     fi
     for (( i = 0; i < ${#col_names[@]}; i++ )); do
-        if (( i + 1 == pk_index )); then
-            echo "  $((i + 1))) ${col_names[i]} (${col_types[i]}) [PRIMARY KEY]"
-        else
-            echo "  $((i + 1))) ${col_names[i]} (${col_types[i]})"
-        fi
+        mark=""
+        if (( i + 1 == pk_index )); then mark=" [PRIMARY KEY]"; fi
+        echo "  $((i + 1))) ${col_names[i]} (${col_types[i]})$mark"
     done
 }
 
@@ -63,8 +61,7 @@ cm_show_structure() {
 # column (the table display and the column choice work by position).
 # Returns 1 (after an error message) if the file cannot be used.
 cm_load_records() {
-    local line
-    local n=0
+    local line n=0
 
     rows=()
     pk_values=()
@@ -94,17 +91,71 @@ cm_load_records() {
 }
 
 
+# Checks the list of columns typed by the user and puts their positions into
+# "columns" (in the table's own order).
+# $1 = the typed list (spaces around it already removed), $2 = "one" or empty.
+# Returns 1 (after an error message) if the list is not valid.
+cm_parse_columns() {
+    local one="$2" i item index
+    local -a items chosen=()          # chosen[2]=1 means column 2 was already chosen
+
+    # the extra ',' keeps an empty last item, so "2," is an error
+    IFS=',' read -r -a items <<< "$1,"
+    if [[ "$one" == "one" ]] && (( ${#items[@]} > 1 )); then
+        echo "Error: Choose only one column."
+        return 1
+    fi
+
+    for item in "${items[@]}"; do
+        read -r item <<< "$item"                  # remove spaces around the item
+        index=-1
+
+        case "$item" in
+            "")
+                echo "Error: Empty item in the list."
+                return 1 ;;
+            *[!0-9]*)                             # not only digits -> a column name
+                for (( i = 0; i < ${#col_names[@]}; i++ )); do
+                    if [[ "${col_names[i],,}" == "${item,,}" ]]; then index=$i; fi
+                done
+                if (( index < 0 )); then
+                    echo "Error: Column '$item' does not exist."
+                    return 1
+                fi ;;
+            0?*|??????????*)                      # leading zero or too long
+                echo "Error: '$item' is not a valid column number."
+                return 1 ;;
+            *)
+                if (( item < 1 || item > ${#col_names[@]} )); then
+                    echo "Error: Column number '$item' is not in the list."
+                    return 1
+                fi
+                index=$((item - 1)) ;;
+        esac
+
+        if [[ -n "${chosen[index]}" ]]; then
+            echo "Error: Column '${col_names[index]}' was selected more than once."
+            return 1
+        fi
+        chosen[index]=1
+    done
+
+    # the positions of "chosen" come out from small to big = the table's order
+    columns=()
+    for i in "${!chosen[@]}"; do
+        columns+=("$i")
+    done
+    return 0
+}
+
+
 # Asks for columns by number or name. The result goes into "columns" (in the
 # table's own order). Asks again until the input is valid.
 # $1 = "one"  -> exactly ONE column      (example:  3  or  age)
 #      empty  -> one or more columns separated by commas  (example: 2,4  or  name,salary)
 # Returns 1 if the user typed 0 (back).
 cm_choose_columns() {
-    local one="$1"
-    local i item index raw bad prompt
-    local items=()
-    local chosen=()                   # chosen[2]="yes" = column 2 already chosen
-    local column_count=${#col_names[@]}
+    local one="$1" raw prompt
 
     if [[ "$one" == "one" ]]; then
         prompt="Enter the column number or name (0 to go back): "
@@ -122,59 +173,8 @@ cm_choose_columns() {
             echo "Error: You didn't select any column."
             continue
         fi
-        [[ "$raw" == "0" ]] && return 1
+        if [[ "$raw" == "0" ]]; then return 1; fi
 
-        # the extra ',' keeps an empty last item, so "2," is an error
-        IFS=',' read -r -a items <<< "$raw,"
-        if [[ "$one" == "one" ]] && (( ${#items[@]} > 1 )); then
-            echo "Error: Choose only one column."
-            continue
-        fi
-
-        chosen=()
-        bad=0
-        for item in "${items[@]}"; do
-            read -r item <<< "$item"              # remove spaces around the item
-            index=-1
-
-            case "$item" in
-                "")
-                    echo "Error: Empty item in the list."
-                    bad=1; break ;;
-                *[!0-9]*)                         # not only digits -> a column name
-                    for (( i = 0; i < column_count; i++ )); do
-                        if [[ "${col_names[i],,}" == "${item,,}" ]]; then
-                            index=$i; break
-                        fi
-                    done
-                    if (( index < 0 )); then
-                        echo "Error: Column '$item' does not exist."
-                        bad=1; break
-                    fi ;;
-                0?*|??????????*)                  # leading zero or too long
-                    echo "Error: '$item' is not a valid column number."
-                    bad=1; break ;;
-                *)
-                    if (( item < 1 || item > column_count )); then
-                        echo "Error: Column number '$item' is not in the list."
-                        bad=1; break
-                    fi
-                    index=$((item - 1)) ;;
-            esac
-
-            if [[ "${chosen[index]}" == "yes" ]]; then
-                echo "Error: Column '${col_names[index]}' was selected more than once."
-                bad=1; break
-            fi
-            chosen[index]="yes"
-        done
-
-        (( bad )) && continue
-
-        columns=()
-        for (( i = 0; i < column_count; i++ )); do
-            [[ "${chosen[i]}" == "yes" ]] && columns+=("$i")
-        done
-        return 0
+        if cm_parse_columns "$raw" "$one"; then return 0; fi
     done
 }

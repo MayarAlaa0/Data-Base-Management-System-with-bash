@@ -28,7 +28,7 @@ choice=""          # last valid menu number (set by read_menu_choice)
 # Load the other files. "source" runs them inside this program,
 # so they can use the variables above and call each other's functions.
 # (The order does not matter: functions are only used after everything is loaded.)
-for file in validation.sh common.sh databases.sh tables.sh insert.sh list_drop.sh where.sh update_rows.sh select.sh alter_table.sh; do
+for file in validation.sh common.sh databases.sh tables.sh insert.sh list_drop.sh where.sh update_rows.sh select.sh alter_table.sh delete_rows.sh; do
     path="$SCRIPT_DIR/$file"
     [[ -f "$path" ]] || { echo "Error: $file not found next to main.sh."; exit 1; }
 
