@@ -113,7 +113,7 @@ FORM_VALUES=()          # values returned by gz_form
 GZ_FORM_PAGE=8          # max fields in one form window (more = several pages)
 
 # Rules shown when a name is asked (one short line each, so the dialog stays narrow)
-GZ_NAME_RULES="English letters, numbers and _ only.
+GZ_NAME_RULES="letters, numbers and _ only.
 Must start with a letter, max $MAX_NAME_LEN characters.
 No spaces, no MySQL reserved keywords."
 

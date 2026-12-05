@@ -137,7 +137,7 @@ create_table() {
     echo "=== Create Table ==="
     check_database_writable || return
 
-    echo "Rules: English letters, numbers and '_' only, must start with a letter,"
+    echo "Rules: letters, numbers and '_' only, must start with a letter,"
     echo "       max $MAX_NAME_LEN characters, no spaces, no duplicates, no MySQL reserved keywords."
     echo
 
