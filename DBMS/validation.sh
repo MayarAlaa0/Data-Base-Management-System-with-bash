@@ -9,7 +9,6 @@
 #    merge_order       - puts the names in simple alphabetic order (A-Z)
 #    print_names / find_listed_name - show and search the ordered list
 #    pick_from_list    - asks for a number OR a name from ORDERED_NAMES (result in $picked)
-#    registry_*        - old creation-order file helpers (no longer used for listing)
 # ==========================================================
 
 MAX_NAME_LEN=64
@@ -48,11 +47,9 @@ RESERVED="
 "
 
 # Same list on ONE line, with a space on both sides of every word.
-# Lets validate_name search it without starting any external command.
-RESERVED_PADDED=" ${RESERVED//$'\n'/ } "
-RESERVED_PADDED="${RESERVED_PADDED//  / }"      # squeeze double spaces (safe: words stay separated)
-RESERVED_PADDED="${RESERVED_PADDED//  / }"
-RESERVED_PADDED="${RESERVED_PADDED//  / }"
+# $RESERVED without quotes is split into words, and echo joins them with ONE space.
+# Lets validate_name search it with a simple pattern:  *" word "*
+RESERVED_PADDED=" $(echo $RESERVED) "
 
 
 # ---------- Name rules (databases, tables, columns) ----------
@@ -113,10 +110,10 @@ ensure_permission() {
 
     for (( i = 0; i < ${#needed}; i++ )); do
         p="${needed:i:1}"
-        test "-$p" "$path" || missing+="$p"
+        if ! test "-$p" "$path"; then missing+="$p"; fi
     done
 
-    [[ -z "$missing" ]] && return 0
+    if [[ -z "$missing" ]]; then return 0; fi
 
     if chmod "u+$missing" -- "$path" 2>/dev/null; then
         # check again: the permission must really work now
@@ -233,39 +230,13 @@ ORDERED_NAMES=()            # the final list, in simple alphabetic order (A-Z, l
 
 # Fills ORDERED_NAMES from VALID_NAMES in simple alphabetic order.
 # The keys of VALID_NAMES are lower-case, so sorting them ignores letter case.
-# $1 = (ignored) kept only so old calls like: merge_order "$registry" still work
 merge_order() {
     local k
     ORDERED_NAMES=()
 
     while IFS= read -r k; do
-        [[ -n "$k" ]] && ORDERED_NAMES+=("${VALID_NAMES[$k]}")
+        if [[ -n "$k" ]]; then ORDERED_NAMES+=("${VALID_NAMES[$k]}"); fi
     done < <(printf '%s\n' "${!VALID_NAMES[@]}" | LC_ALL=C sort)
-}
-
-# ---------- Old creation-order registry helpers ----------
-# No longer used for listing. Kept so any code that still calls them does not break.
-# A registry is a hidden text file: one name per line.
-
-# $1 = registry file, $2 = name. Adds the name at the END (never twice).
-registry_add() {
-    local file="$1" name="$2"
-    [[ -L "$file" ]] && return 1
-    registry_remove "$file" "$name" || return 1
-    printf '%s\n' "$name" >> "$file" 2>/dev/null
-}
-
-# $1 = registry file, $2 = name. Removes the name (letter case ignored).
-registry_remove() {
-    local file="$1" name="$2" line tmp="$1.tmp"
-    [[ -e "$file" ]] || return 0
-    [[ -f "$file" && ! -L "$file" ]] || return 1
-    {
-        while IFS= read -r line || [[ -n "$line" ]]; do
-            line="${line%$'\r'}"
-            [[ "${line,,}" == "${name,,}" ]] || printf '%s\n' "$line"
-        done < "$file" > "$tmp" && mv -- "$tmp" "$file"
-    } 2>/dev/null || { rm -f -- "$tmp" 2>/dev/null; return 1; }
 }
 
 # Prints ORDERED_NAMES as:   1) name
@@ -280,7 +251,10 @@ print_names() {
 find_listed_name() {
     local n
     for n in "${ORDERED_NAMES[@]}"; do
-        [[ "${n,,}" == "${1,,}" ]] && { printf '%s' "$n"; return 0; }
+        if [[ "${n,,}" == "${1,,}" ]]; then
+            printf '%s' "$n"
+            return 0
+        fi
     done
     return 1
 }

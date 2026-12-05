@@ -8,24 +8,32 @@
 #  A wrong input (bad name, name not found, bad answer) shows an error
 #  and asks again. Only a system problem (a permission that cannot be
 #  added, a failed mkdir/rm) goes back to the Main Menu.
+#  Going back: Create, Drop and Connect accept 0 to return to the Main Menu.
+#  (0 alone is never a valid name, because a name must start with a letter,
+#   so names like 0abc or 05 still get the normal error message.)
 # ==========================================================
 
 
 # Fills ORDERED_NAMES with the databases (folders of DB_ROOT) in alphabetic order.
 # VALID_NAMES (lower-case name -> real name) is filled too, for case-free searches.
+# A folder with an invalid name (hidden ".x", "my-db", a reserved word ...) is ignored,
+# the same way load_tables ignores invalid table names.
 load_databases() {
     local d
     declare -gA VALID_NAMES=()
 
     while IFS= read -r d; do
+        validate_name "$d" "Database" > /dev/null || continue
         VALID_NAMES["${d,,}"]="$d"
     done < <(find "$DB_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
 
     merge_order
 }
 
-# $1 = the question. Shows the databases and asks for a number or a name.
+# $1 = the question, $2 = "back" (optional).
+# Shows the databases and asks for a number or a name.
 # The real name goes into $picked. Returns 1 (after a message) if there is none.
+# With "back", "0) Go Back to Main Menu" is shown and typing 0 returns 2.
 select_database() {
     ensure_permission "$DB_ROOT" rx || return 1
     load_databases
@@ -35,8 +43,11 @@ select_database() {
     fi
 
     print_names
+    if [[ "$2" == "back" ]]; then
+        printf '%3d) %s\n' 0 "Go Back to Main Menu"
+    fi
     echo
-    pick_from_list "Database" "$1"
+    pick_from_list "Database" "$1" "$2"
 }
 
 
@@ -52,9 +63,15 @@ create_database() {
     echo "       max $MAX_NAME_LEN characters, no spaces, no duplicates, no MySQL reserved keywords."
     echo
 
-    # ask again until the name is valid and not already used
+    # ask again until the name is valid and not already used (0 = back)
     while true; do
-        IFS= read -r -p "Enter database name: " name || { echo; exit 0; }
+        IFS= read -r -p "Enter database name (0 to go back): " name || { echo; exit 0; }
+
+        # exactly 0 = back to the Main Menu (0abc, 05 ... still get the normal name error)
+        if [[ "$name" == "0" ]]; then
+            echo "Cancelled. No database was created."
+            return
+        fi
 
         validate_name "$name" "Database" || continue
 
@@ -99,7 +116,8 @@ drop_database() {
 
     echo
     echo "=== Drop Database ==="
-    select_database "Enter database number or name to drop: " || return
+    # 0 = Go Back to Main Menu (returns without dropping anything)
+    select_database "Enter database number or name to drop (0 to go back): " back || return
     existing="$picked"
 
     cm_ask_yes_no "Drop '$existing' and ALL its tables permanently?" || { echo "Cancelled. Nothing was deleted."; return; }
@@ -124,7 +142,8 @@ connect_database() {
 
     echo
     echo "=== Connect To Database ==="
-    select_database "Enter database number or name to connect to: " || return
+    # 0 = Go Back to Main Menu (returns without connecting)
+    select_database "Enter database number or name to connect to (0 to go back): " back || return
     existing="$picked"
 
     # we must be able to open the folder and change what is inside it

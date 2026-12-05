@@ -3,8 +3,9 @@
 #  List Tables and Drop Table for the connected database
 #  This file is loaded by main.sh with "source", so it can use:
 #    DB_ROOT, current_db, validate_name, ensure_permission,
-#    pick_from_list, merge_order, print_names, find_listed_name (validation.sh),
-#    check_database, MAX_COLUMNS (tables.sh), cm_ask_yes_no (common.sh)
+#    pick_from_list, merge_order, print_names (validation.sh),
+#    check_database, list_table_names, load_table_meta (tables.sh),
+#    cm_ask_yes_no (common.sh)
 #
 #  load_tables      - finds the valid tables and fills ORDERED_NAMES (A-Z)
 #  list_tables      - Database Menu option 2
@@ -15,71 +16,40 @@
 
 # ---------- 2) List Tables ----------
 
-# Returns 0 if the .meta file is a healthy table definition:
-#   every line = name:integer|string:yes|no, valid + unique column names,
-#   at least one column, exactly one primary key.
+# $1 = path of a .meta file. Returns 0 if it is a healthy table definition.
+# Uses the same checks as load_table_meta (one rule for the whole program).
+# The locals keep the structure of the current table safe, and the file must
+# already be readable, so listing never changes a permission.
 meta_is_valid() {
-    local file="$1" line cname ctype ckey extra count=0 keys=0
-    local -A cols=()
+    local selected_table="" pk_index=0
+    local -a col_names=() col_types=()
 
-    [[ -r "$file" ]] || return 1
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line%$'\r'}"
-        IFS=: read -r cname ctype ckey extra <<< "$line"
-        [[ -z "$extra" ]] || return 1
-        validate_name "$cname" "Column" >/dev/null 2>&1 || return 1
-        [[ "$ctype" == "integer" || "$ctype" == "string" ]] || return 1
-        case "$ckey" in
-            yes) (( keys++ )) ;;
-            no)  ;;
-            *)   return 1 ;;
-        esac
-        [[ -n "${cols[${cname,,}]+x}" ]] && return 1        # duplicate column
-        cols[${cname,,}]=1
-        (( count++ ))
-    done < "$file"
-
-    (( count >= 1 && count <= MAX_COLUMNS && keys == 1 ))
+    [[ -r "$1" ]] || return 1
+    load_table_meta "$1" > /dev/null 2>&1
 }
 
 # Fills ORDERED_NAMES with the valid tables of the connected database, in alphabetic order.
-# A table is valid when it has BOTH regular files <name>.meta and <name>.data,
-# a valid name and a healthy .meta.
-# Silently ignored : temp / backup / hidden files, folders, symlinks, invalid or reserved names.
-# Warning + ignored: only one of the two files exists, or the .meta is empty/corrupted.
+# A table is valid when it has BOTH regular files <name>.meta and <name>.data
+# (not symlinks), a valid name and a healthy .meta.
+# Silently ignored : hidden / temporary files, folders, invalid or reserved names.
+# Warning + ignored: one of the two files is missing, or the .meta is empty/corrupted.
 load_tables() {
-    local db_dir="$DB_ROOT/$current_db" f base ext key old_nullglob
-    local -A has_meta=() has_data=() skip=()
+    local dir="$DB_ROOT/$current_db" name
     declare -gA VALID_NAMES=()
-    ORDERED_NAMES=()
 
-    old_nullglob=$(shopt -p nullglob)
-    shopt -s nullglob
-    for f in "$db_dir"/*.meta "$db_dir"/*.data; do          # '*' does not match hidden files
-        base="${f##*/}"; ext="${base##*.}"; base="${base%.*}"
-        validate_name "$base" "Table" >/dev/null 2>&1 || continue
-        key="${base,,}"
-        if [[ -L "$f" || ! -f "$f" ]]; then                  # symlink or folder
-            skip["$key"]=1; continue
-        fi
-        if [[ "$ext" == "meta" ]]; then has_meta["$key"]="$base"; else has_data["$key"]="$base"; fi
-    done
-    eval "$old_nullglob"
+    while IFS= read -r name; do
+        validate_name "$name" "Table" > /dev/null || continue
 
-    for key in "${!has_meta[@]}"; do
-        [[ -n "${skip[$key]+x}" ]] && continue
-        if [[ -z "${has_data[$key]+x}" ]]; then
-            echo "Warning: Table '${has_meta[$key]}' is incomplete (.data file is missing) - skipped."
-        elif ! meta_is_valid "$db_dir/${has_meta[$key]}.meta"; then
-            echo "Warning: Table '${has_meta[$key]}' has an empty or corrupted .meta file - skipped."
+        if [[ ! -f "$dir/$name.meta" || -L "$dir/$name.meta" ]]; then
+            echo "Warning: Table '$name' is incomplete (.meta file is missing) - skipped."
+        elif [[ ! -f "$dir/$name.data" || -L "$dir/$name.data" ]]; then
+            echo "Warning: Table '$name' is incomplete (.data file is missing) - skipped."
+        elif ! meta_is_valid "$dir/$name.meta"; then
+            echo "Warning: Table '$name' has an empty or corrupted .meta file - skipped."
         else
-            VALID_NAMES["$key"]="${has_meta[$key]}"
+            VALID_NAMES["${name,,}"]="$name"
         fi
-    done
-    for key in "${!has_data[@]}"; do
-        [[ -n "${skip[$key]+x}" || -n "${has_meta[$key]+x}" ]] && continue
-        echo "Warning: Table '${has_data[$key]}' is incomplete (.meta file is missing) - skipped."
-    done
+    done < <(list_table_names)
 
     merge_order        # in validation.sh - sorts A-Z
 }
@@ -111,7 +81,7 @@ list_tables() {
 
 # ---------- 3) Drop Table ----------
 drop_table() {
-    local existing leftover db_dir="$DB_ROOT/$current_db"
+    local existing db_dir="$DB_ROOT/$current_db"
 
     echo
     echo "=== Drop Table ==="
@@ -134,13 +104,9 @@ drop_table() {
     # things may have changed while the user was answering
     check_database || return
 
-    find "$db_dir" -mindepth 1 -maxdepth 1 \
-         \( -iname "$existing.meta" -o -iname "$existing.data" \) -delete 2>/dev/null
-
-    # check that both files are really gone
-    leftover=$(find "$db_dir" -mindepth 1 -maxdepth 1 \
-               \( -iname "$existing.meta" -o -iname "$existing.data" \) -print -quit)
-    if [[ -n "$leftover" ]]; then
+    # delete the two files, then check that both are really gone
+    rm -f -- "$db_dir/$existing.meta" "$db_dir/$existing.data" 2>/dev/null
+    if [[ -e "$db_dir/$existing.meta" || -e "$db_dir/$existing.data" ]]; then
         echo "Error: Failed to drop table '$existing'."
     else
         echo "Done: Table '$existing' dropped."
