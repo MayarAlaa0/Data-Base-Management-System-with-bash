@@ -2,65 +2,68 @@
 # ==========================================================
 #  Insert Into Table  -  Database Menu option 4
 #  This file is loaded by main.sh with "source". It uses:
-#    DB_ROOT, current_db, validate_value, ensure_permission          (validation.sh)
-#    check_database, select_table, load_table_meta, selected_table,
+#    DB_ROOT, current_db, DIGITS, validate_value                     (validation.sh)
+#    check_database_writable, select_table, load_table_meta,
+#    load_valid_records, check_records, READONLY_MODE, selected_table,
 #    col_names, col_types, pk_index                                  (tables.sh)
-<<<<<<< HEAD
-#    cm_ask_yes_no, cm_split_record                                  (common.sh)
-=======
 #    cm_ask_yes_no, cm_append_line                                   (common.sh)
->>>>>>> e06becb (modified primary key to be optional and gui enhancing)
 #
 #  Records are added at the end of <table>.data, values separated by ':'.
 #  An empty value = NULL (asked first, never allowed in the primary key).
 #  Any error prints a message and goes back to the Database Menu.
-<<<<<<< HEAD
-=======
 #
 #  The .data file is read-only (444). The table is checked first, and just
 #  before writing it is checked again together with the new record. cm_append_line
 #  (common.sh) makes the file writable (u+w) only for the append and sets it back
 #  to 444 right after, also when the write fails.
->>>>>>> e06becb (modified primary key to be optional and gui enhancing)
 # ==========================================================
 
 
-# $1 = path of the .data file, $2 = the primary key value.
-# Returns 0 if a record already has this value in the primary key column.
-# The values are compared as text, so "1" and "1.0" are different.
+# $1 = path of the .data file, $2 = primary key column number, $3 = the value
+# Exit status: 0 = a record already has this value in that column
+#              1 = no record has it (also when the file is empty)
+#              2 = the file could not be read
+# The value goes in through the environment (not -v) so awk does not change
+# backslashes, and it is compared as text, so "1" and "1.0" are different.
 pk_exists() {
-    local line
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        cm_split_record "$line"
-        if [[ "${REC[pk_index - 1]}" == "$2" ]]; then return 0; fi
-    done < "$1"
-    return 1
+    PK_VALUE="$3" awk -F':' -v col="$2" '
+        ($col "") == ENVIRON["PK_VALUE"] { found = 1; exit }
+        END { exit (found ? 0 : 1) }
+    ' "$1"
+}
+
+# Tells the user the result of pk_exists. $1 = its exit status, $2 = the value.
+# Returns 0 if the value is free to use, 1 if it is taken or the check failed.
+report_pk_check() {
+    case "$1" in
+        0) echo "Error: Primary key value '$2' already exists in table '$selected_table'. Enter a different value."; return 1 ;;
+        1) return 0 ;;
+        *) echo "Error: Could not read the data file of '$selected_table' to check the primary key."; return 1 ;;
+    esac
+}
+
+# $1 = path of the .data file. Returns 0 if the file is empty or its last record has a
+# line ending (without one, the new record would be glued to the last record).
+ins_file_is_complete() {
+    [[ ! -s "$1" || -z "$(tail -c 1 "$1")" ]]
 }
 
 insert_into_table() {
-<<<<<<< HEAD
-    local meta data i count value label line old_size
-    local -a values=() REC=()
-=======
     local meta data_file i count value line rc
     local -a values=() rows=() pk_values=() new_lines=()
->>>>>>> e06becb (modified primary key to be optional and gui enhancing)
 
     echo
     echo "=== Insert Into Table ==="
-    check_database || return
+    check_database_writable || return
     select_table || return
 
     meta="$DB_ROOT/$current_db/$selected_table.meta"
-    data="$DB_ROOT/$current_db/$selected_table.data"
+    data_file="$DB_ROOT/$current_db/$selected_table.data"
 
     # the table must be complete and healthy before anything is asked
     load_table_meta "$meta" || return
-    if [[ ! -f "$data" ]]; then
-        echo "Error: The data file of table '$selected_table' (.data) is missing."; return
-    fi
-    ensure_permission "$data" rw || return
-    if [[ -s "$data" && -n "$(tail -c 1 "$data")" ]]; then
+    load_valid_records || return
+    if ! ins_file_is_complete "$data_file"; then
         echo "Error: The data file of '$selected_table' is damaged (the last record has no line ending)."; return
     fi
 
@@ -78,11 +81,12 @@ insert_into_table() {
         # (nothing is written to the file in this loop)
         echo
         for (( i = 0; i < count; i++ )); do
-            label="${col_names[i]} (${col_types[i]})"
-            if (( i + 1 == pk_index )); then label="${col_names[i]} (${col_types[i]}, primary key)"; fi
-
             while true; do
-                IFS= read -r -p "Enter $label: " value || { echo; exit 0; }
+                if (( i + 1 == pk_index )); then
+                    IFS= read -r -p "Enter ${col_names[i]} (${col_types[i]}, primary key): " value || { echo; exit 0; }
+                else
+                    IFS= read -r -p "Enter ${col_names[i]} (${col_types[i]}): " value || { echo; exit 0; }
+                fi
 
                 # empty value: NULL is allowed in every column except the primary key
                 if [[ -z "$value" ]]; then
@@ -106,47 +110,37 @@ insert_into_table() {
 
                 validate_value "$value" "${col_types[i]}" "${col_names[i]}" || continue
 
-                if (( i + 1 == pk_index )) && pk_exists "$data" "$value"; then
-                    echo "Error: Primary key value '$value' already exists in table '$selected_table'. Enter a different value."
-                    continue
+                if (( i + 1 == pk_index )); then
+                    pk_exists "$data_file" "$pk_index" "$value"; rc=$?
+                    report_pk_check "$rc" "$value" || continue
                 fi
                 break
             done
             values+=("$value")
         done
 
-        # check again: things may have changed while the user was typing
-        check_database || return
-        if [[ ! -f "$data" ]]; then
-            echo "Error: The data file of table '$selected_table' (.data) is missing. Nothing was inserted."; return
-        fi
-        ensure_permission "$data" rw || return
-        if pk_exists "$data" "${values[pk_index - 1]}"; then
-            echo "Error: Primary key value '${values[pk_index - 1]}' already exists in table '$selected_table'. Nothing was inserted."
-            return
+        # the record must have exactly one value for every column
+        if (( ${#values[@]} != count )); then
+            echo "Error: Expected $count values but got ${#values[@]}. Nothing was inserted."; return
         fi
 
-        # join the values with ':'
-        line=""
-        for (( i = 0; i < count; i++ )); do
-            line+=":${values[i]}"
-        done
-        line="${line:1}"                  # remove the first ':'
+        # check again: things may have changed while the user was typing.
+        # The table must still be healthy, and the table WITH the new record must be valid
+        # (this also finds a primary key that was added by someone else in the meantime).
+        check_database_writable || return
+        load_valid_records || { echo "Nothing was inserted."; return; }
+        if ! ins_file_is_complete "$data_file"; then
+            echo "Error: The data file of '$selected_table' is damaged (the last record has no line ending). Nothing was inserted."; return
+        fi
+        line=$(IFS=:; printf '%s' "${values[*]}")
+        new_lines=("${rows[@]}" "$line")
+        check_records new_lines || { echo "Nothing was inserted."; return; }
 
-<<<<<<< HEAD
-        # write the whole record in one step
-        old_size=$(stat -c %s -- "$data")
-        if printf '%s\n' "$line" >> "$data" 2>/dev/null; then
-            echo "Done: Record inserted into table '$selected_table'."
-        else
-            # the write failed: cut the file back to what it was
-            truncate -s "$old_size" -- "$data" 2>/dev/null
-=======
         # write the whole record in one step (common.sh: writable only for this append)
         if ! cm_append_line "$data_file" "$line"; then
->>>>>>> e06becb (modified primary key to be optional and gui enhancing)
             echo "Error: Failed to write to '$selected_table'. Nothing was inserted."; return
         fi
+        echo "Done: Record inserted into table '$selected_table'."
 
         cm_ask_yes_no "Add another record?" || return
     done

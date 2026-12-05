@@ -4,12 +4,14 @@
 #  This file is loaded by main.sh with "source", so it can use:
 #    DB_ROOT, current_db, validate_name, ensure_permission,
 #    pick_from_list, merge_order, print_names (validation.sh),
-#    check_database, list_table_names, load_table_meta (tables.sh),
+#    check_database_writable, list_table_names, load_table_meta (tables.sh),
 #    cm_ask_yes_no (common.sh)
 #
 #  load_tables      - finds the valid tables and fills ORDERED_NAMES (A-Z)
-#  list_tables      - Database Menu option 2
+#  list_tables      - Database Menu option 2 (read-only: it only checks permissions)
 #  drop_table       - Database Menu option 3 (asks for a number or a name, then y/n)
+#                     Deleting a file needs write permission on its FOLDER, not on the
+#                     file, so the table files are not touched before they are removed.
 #  Any error prints a message and goes back to the Database Menu.
 # ==========================================================
 
@@ -85,7 +87,7 @@ drop_table() {
 
     echo
     echo "=== Drop Table ==="
-    check_database || return
+    check_database_writable || return       # the folder must allow deleting files
     load_tables
 
     if (( ${#ORDERED_NAMES[@]} == 0 )); then
@@ -102,9 +104,9 @@ drop_table() {
     cm_ask_yes_no "Drop table '$existing' and ALL its data permanently?" || { echo "Cancelled. Nothing was deleted."; return; }
 
     # things may have changed while the user was answering
-    check_database || return
+    check_database_writable || return
 
-    # delete the two files, then check that both are really gone
+    # delete the two files (no permission is added to them), then check that both are really gone
     rm -f -- "$db_dir/$existing.meta" "$db_dir/$existing.data" 2>/dev/null
     if [[ -e "$db_dir/$existing.meta" || -e "$db_dir/$existing.data" ]]; then
         echo "Error: Failed to drop table '$existing'."
