@@ -5,11 +5,23 @@
 #    DB_ROOT, current_db, validate_value, ensure_permission          (validation.sh)
 #    check_database, select_table, load_table_meta, selected_table,
 #    col_names, col_types, pk_index                                  (tables.sh)
+<<<<<<< HEAD
 #    cm_ask_yes_no, cm_split_record                                  (common.sh)
+=======
+#    cm_ask_yes_no, cm_append_line                                   (common.sh)
+>>>>>>> e06becb (modified primary key to be optional and gui enhancing)
 #
 #  Records are added at the end of <table>.data, values separated by ':'.
 #  An empty value = NULL (asked first, never allowed in the primary key).
 #  Any error prints a message and goes back to the Database Menu.
+<<<<<<< HEAD
+=======
+#
+#  The .data file is read-only (444). The table is checked first, and just
+#  before writing it is checked again together with the new record. cm_append_line
+#  (common.sh) makes the file writable (u+w) only for the append and sets it back
+#  to 444 right after, also when the write fails.
+>>>>>>> e06becb (modified primary key to be optional and gui enhancing)
 # ==========================================================
 
 
@@ -26,8 +38,13 @@ pk_exists() {
 }
 
 insert_into_table() {
+<<<<<<< HEAD
     local meta data i count value label line old_size
     local -a values=() REC=()
+=======
+    local meta data_file i count value line rc
+    local -a values=() rows=() pk_values=() new_lines=()
+>>>>>>> e06becb (modified primary key to be optional and gui enhancing)
 
     echo
     echo "=== Insert Into Table ==="
@@ -116,6 +133,7 @@ insert_into_table() {
         done
         line="${line:1}"                  # remove the first ':'
 
+<<<<<<< HEAD
         # write the whole record in one step
         old_size=$(stat -c %s -- "$data")
         if printf '%s\n' "$line" >> "$data" 2>/dev/null; then
@@ -123,6 +141,10 @@ insert_into_table() {
         else
             # the write failed: cut the file back to what it was
             truncate -s "$old_size" -- "$data" 2>/dev/null
+=======
+        # write the whole record in one step (common.sh: writable only for this append)
+        if ! cm_append_line "$data_file" "$line"; then
+>>>>>>> e06becb (modified primary key to be optional and gui enhancing)
             echo "Error: Failed to write to '$selected_table'. Nothing was inserted."; return
         fi
 
