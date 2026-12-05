@@ -2,9 +2,10 @@
 # ==========================================================
 #  Table operations for the connected database
 #  This file is loaded by main.sh with "source", so it can use:
-#    DB_ROOT, current_db, read_menu_choice, validate_name, ensure_permission,
-#    MAX_NAME_LEN, pick_from_list, print_names, ORDERED_NAMES   (validation.sh)
-#    cm_ask_yes_no, cm_choose_columns                           (common.sh)
+#    DB_ROOT, current_db, read_menu_choice, validate_name, validate_value,
+#    ensure_permission, MAX_NAME_LEN, pick_from_list, print_names,
+#    ORDERED_NAMES                                              (validation.sh)
+#    cm_ask_yes_no, cm_choose_columns, cm_split_record          (common.sh)
 #
 #  A table is two files inside its database folder:
 #    <table>.meta   one line per column ->  name:type:primary_key(yes/no)
@@ -12,12 +13,30 @@
 #                   (an empty value = NULL, never in the primary key)
 #  Insert is in insert.sh, List Tables / Drop Table in list_drop.sh and
 #  Update Table in update_rows.sh (all loaded by main.sh too).
-#  Select From Table is in select.sh, Alter Table in alter_table.sh.
+#  Select From Table is in select.sh, Alter Table in alter_table.sh,
+#  Delete From Table in delete_rows.sh.
 #  Any error prints a message and goes back to the Database Menu.
+#
+#  PERMISSIONS
+#    The table files are read-only (READONLY_MODE = 444) between operations.
+#    - Select / List only CHECK what they need (read on files, execute on
+#      folders). They never run chmod.
+#    - Create / Update / Delete / Alter replace a file by moving a new file
+#      over it. That needs write permission on the FOLDER only, so the table
+#      files are never made writable. The new file is made 444 before the move.
+#    - Insert adds to the end of the .data file, so that one file is made
+#      writable (u+w) only for the append and set back to 444 right after.
+#    - Drop needs write permission on the folder only.
+#
+#  INTEGRITY
+#    Every write operation calls load_table_meta and load_valid_records first,
+#    and check_records on the new data before it is saved. A table that fails a
+#    check is never overwritten.
 # ==========================================================
 
 
 MAX_COLUMNS=1017       # same as MySQL (InnoDB)
+READONLY_MODE=444      # permissions of the table files (.meta, .data) between operations
 
 
 # ---------- 1) Create Table ----------
@@ -42,13 +61,22 @@ table_name_is_free() {
     return 1
 }
 
-# The database folder must still exist and be usable
+# The database folder must still exist and can be read (Select, List, ...).
+# It only checks: it never changes a permission.
 check_database() {
-    ensure_permission "$DB_ROOT" rx || return 1
+    ensure_permission "$DB_ROOT" x || return 1
     if [[ ! -d "$DB_ROOT/$current_db" ]]; then
         echo "Error: Database '$current_db' no longer exists."; return 1
     fi
-    ensure_permission "$DB_ROOT/$current_db" rwx
+    ensure_permission "$DB_ROOT/$current_db" rx
+}
+
+# Same as check_database, and the folder must also allow changes: a file can only
+# be created, replaced or deleted when its FOLDER is writable.
+# Used by every operation that writes: Create, Insert, Update, Delete, Alter, Drop.
+check_database_writable() {
+    check_database || return 1
+    ensure_permission "$DB_ROOT/$current_db" wx
 }
 
 # $1 = table name, $2 = content of the .meta file
@@ -105,7 +133,7 @@ create_table() {
 
     echo
     echo "=== Create Table ==="
-    check_database || return
+    check_database_writable || return
 
     echo "Rules: English letters, numbers and '_' only, must start with a letter,"
     echo "       max $MAX_NAME_LEN characters, no spaces, no duplicates, no MySQL reserved keywords."
@@ -164,13 +192,20 @@ create_table() {
     done
 
     # check again: things may have changed while the user was typing
-    check_database || return
+    check_database_writable || return
     table_name_is_free "$table" || return
 
-    if save_table "$table" "$content"; then
+    if ! save_table "$table" "$content"; then
+        echo "Error: Failed to create table '$table'."
+        return
+    fi
+
+    # the new files are read-only, like every table file (if that fails, remove the table)
+    if chmod "$READONLY_MODE" -- "$DB_ROOT/$current_db/$table.meta" "$DB_ROOT/$current_db/$table.data" 2>/dev/null; then
         echo "Done: Table '$table' created."
     else
-        echo "Error: Failed to create table '$table'."
+        rm -f -- "$DB_ROOT/$current_db/$table.meta" "$DB_ROOT/$current_db/$table.data" 2>/dev/null
+        echo "Error: Failed to set the permissions of table '$table'. The table was not created."
     fi
 }
 
@@ -261,12 +296,100 @@ load_table_meta() {
     return 0
 }
 
-# ---------- Insert / List / Drop / Update / Select / Alter ----------
+
+# ---------- Integrity checks (used by every write operation) ----------
+
+# $1 = name of an array that holds record lines (one line of a .data file per element).
+# Checks every record against col_names, col_types and pk_index:
+#   - one value for every column
+#   - every value fits its datatype (an empty value = NULL is fine, except in the primary key)
+#   - the primary key is not empty and not repeated
+# Returns 1 (after an error message) at the first problem. It changes nothing.
+check_records() {
+    local -n lines="$1"
+    local n i key msg
+    local -a REC=()
+    local -A seen=()
+
+    for (( n = 0; n < ${#lines[@]}; n++ )); do
+        cm_split_record "${lines[n]}"
+
+        if (( ${#REC[@]} != ${#col_names[@]} )); then
+            echo "Error: Line $((n + 1)) of '$selected_table' has ${#REC[@]} value(s), but the table has ${#col_names[@]} column(s)."
+            return 1
+        fi
+
+        for (( i = 0; i < ${#col_names[@]}; i++ )); do
+            if [[ -z "${REC[i]}" ]]; then
+                if (( i + 1 == pk_index )); then
+                    echo "Error: Line $((n + 1)) of '$selected_table' has an empty primary key ('${col_names[i]}')."
+                    return 1
+                fi
+                continue                                  # NULL
+            fi
+            if ! validate_value "${REC[i]}" "${col_types[i]}" "${col_names[i]}" > /dev/null; then
+                msg=$(validate_value "${REC[i]}" "${col_types[i]}" "${col_names[i]}")
+                echo "Error: Line $((n + 1)) of '$selected_table' is invalid: ${msg#Error: }"
+                return 1
+            fi
+        done
+
+        if (( pk_index > 0 )); then
+            key="k${REC[pk_index - 1]}"
+            if [[ -n "${seen[$key]}" ]]; then
+                echo "Error: Line $((n + 1)) of '$selected_table' repeats the primary key '${REC[pk_index - 1]}' (already on line ${seen[$key]})."
+                return 1
+            fi
+            seen[$key]=$((n + 1))
+        fi
+    done
+    return 0
+}
+
+# Reads $data_file into "rows" and the primary keys into "pk_values", like
+# cm_load_records, but it also runs check_records on what it read, and it only
+# needs READ permission (the table files are read-only, so cm_load_records,
+# which asks for write permission too, cannot be used on them).
+# The structure (col_names, col_types, pk_index) must be loaded first.
+# Returns 1 (after an error message) if the file is missing, unreadable or corrupted.
+# A corrupted record is never skipped: the caller must stop and save nothing.
+load_valid_records() {
+    local line
+    local -a REC=()
+
+    rows=()
+    pk_values=()
+
+    if [[ ! -f "$data_file" || ! -r "$data_file" ]]; then
+        echo "Error: The data file of '$selected_table' is missing or unreadable."
+        return 1
+    fi
+
+    # "|| [[ -n $line ]]" also reads a last line without a line ending
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        rows+=("$line")
+    done < "$data_file"
+
+    if ! check_records rows; then
+        echo "       The table was not changed. Fix the file by hand first, then try again."
+        rows=()
+        return 1
+    fi
+
+    for line in "${rows[@]}"; do
+        cm_split_record "$line"
+        if (( pk_index > 0 )); then pk_values+=("${REC[pk_index - 1]}"); fi
+    done
+    return 0
+}
+
+# ---------- Insert / List / Drop / Update / Select / Alter / Delete ----------
 # insert_into_table            -> insert.sh
 # list_tables, drop_table      -> list_drop.sh
 # update_rows                  -> update_rows.sh
 # select_from_table            -> select.sh
 # alter_table                  -> alter_table.sh
+# delete_rows                  -> delete_rows.sh
 
 # ---------- Database Menu ----------
 show_database_menu() {

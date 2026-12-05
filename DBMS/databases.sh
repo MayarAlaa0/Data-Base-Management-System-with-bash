@@ -6,8 +6,10 @@
 #    pick_from_list, merge_order, print_names, VALID_NAMES, ORDERED_NAMES (validation.sh)
 #    cm_ask_yes_no (common.sh)
 #  A wrong input (bad name, name not found, bad answer) shows an error
-#  and asks again. Only a system problem (a permission that cannot be
-#  added, a failed mkdir/rm) goes back to the Main Menu.
+#  and asks again. Only a system problem (a permission that is missing,
+#  a failed mkdir/rm) goes back to the Main Menu.
+#  Permissions are only CHECKED here, never changed. Deleting a database needs
+#  write permission on its folder and on DB_ROOT, not on the table files inside.
 #  Going back: Create, Drop and Connect accept 0 to return to the Main Menu.
 #  (0 alone is never a valid name, because a name must start with a letter,
 #   so names like 0abc or 05 still get the normal error message.)
@@ -122,7 +124,8 @@ drop_database() {
 
     cm_ask_yes_no "Drop '$existing' and ALL its tables permanently?" || { echo "Cancelled. Nothing was deleted."; return; }
 
-    # deleting needs write permission on both folders
+    # deleting needs write permission on both folders (the table files inside are
+    # read-only on purpose, and rm -rf removes them without changing their permissions)
     ensure_permission "$DB_ROOT" wx || return
     ensure_permission "$DB_ROOT/$existing" rwx || return
 
@@ -146,8 +149,9 @@ connect_database() {
     select_database "Enter database number or name to connect to (0 to go back): " back || return
     existing="$picked"
 
-    # we must be able to open the folder and change what is inside it
-    ensure_permission "$DB_ROOT/$existing" rwx || return
+    # connecting only needs to open and read the folder: each write operation
+    # checks for the write permission it needs when it runs
+    ensure_permission "$DB_ROOT/$existing" rx || return
 
     current_db="$existing"
     echo "Done: Connected to database '$current_db'."

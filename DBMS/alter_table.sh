@@ -1,12 +1,13 @@
 #!/bin/bash
 # ==========================================================
 #  Alter Table  -  Database Menu option 8   (loaded by main.sh with "source")
-#  Uses: DB_ROOT, current_db, MAX_COLUMNS
+#  Uses: DB_ROOT, current_db, MAX_COLUMNS, READONLY_MODE
 #        validate_name, validate_value, read_menu_choice, ensure_permission  (validation.sh)
-#        check_database, select_table, load_table_meta, table_name_is_free,
+#        check_database_writable, select_table, load_table_meta, table_name_is_free,
+#        load_valid_records, check_records,
 #        selected_table, col_names, col_types, pk_index                      (tables.sh)
 #        cm_split_record, cm_ask_yes_no, cm_show_structure,
-#        cm_load_records, cm_choose_columns                                  (common.sh)
+#        cm_choose_columns                                                   (common.sh)
 #
 #  What it can do (like MySQL ALTER TABLE):
 #    1) Add Column            (at any position, old records get NULL)
@@ -19,12 +20,19 @@
 #  A table whose .meta file is empty (no columns yet) can be altered too:
 #  Add Column makes its first column, and that column becomes the primary key.
 #
-#  Every change is built in memory first, then written to temporary files and
-#  moved over the originals. The originals are only replaced after the
-#  temporary files were written successfully.
+#  Safety:
+#    - The table (.meta and .data) is checked every time the menu is shown and
+#      again just before saving. A corrupted table is never altered.
+#    - Every change is built in memory first, then written to temporary files.
+#    - The new .meta and .data are checked (the .meta must load, every record must
+#      fit it) BEFORE anything is replaced.
+#    - The new files are made read-only (444) before they replace the old ones, so the
+#      table files are never writable. Only the FOLDER needs write permission.
+#    - A backup of each file that will be replaced is made first. If the second move
+#      fails, the first file is put back, so .data and .meta never end up half updated.
 #
 #  Shared variables (declared "local" in alter_table or in the operation):
-#    data_file, rows, pk_values, REC, columns   used by the functions of common.sh
+#    data_file, rows, pk_values, REC, columns   used by the functions of tables.sh / common.sh
 #    n_names, n_types, n_pk   the NEW structure (used by at_meta_text / at_save)
 #    new_rows                 the NEW data lines (used by at_rows_text / at_save)
 # ==========================================================
@@ -76,55 +84,96 @@ at_rows_text() {
 }
 
 
+# $1 = path of the NEW .meta file, $2 = name of the array with the data lines to check.
+# Returns 0 if the new .meta is a valid table definition and every line fits it.
+# The locals hide the structure of the table in use, so nothing of it is changed.
+at_check_new() {
+    local -a col_names=() col_types=()
+    local pk_index=0
+
+    load_table_meta "$1" || return 1
+    check_records "$2"
+}
+
+
 # Saves the new structure (n_names, n_types, n_pk) and, if $1 = 1, the new records (new_rows).
-# Step 1: write the new content to temporary files (the originals are not touched).
-# Step 2: move the temporary files over the originals.
+# Step 1: the files on disk must still be healthy.
+# Step 2: write the new content to temporary files (the originals are not touched).
+# Step 3: check the new content (a valid .meta, and every record fits it).
+# Step 4: make the new files read-only and make a backup of the files to replace.
+# Step 5: move the new files over the originals; if one move fails, go back.
 # Returns 0 on success, 1 on failure (after an error message).
 at_save() {
-    local with_data="$1" ok=1
+    local with_data="$1" ok=1 restored=1 check_rows="rows"
     local dir="$DB_ROOT/$current_db"
     local meta="$dir/$selected_table.meta"
     local data="$dir/$selected_table.data"
     local tmp_meta="$dir/.$selected_table.meta.tmp"
     local tmp_data="$dir/.$selected_table.data.tmp"
+    local bak_meta="$dir/.$selected_table.meta.bak"
+    local bak_data="$dir/.$selected_table.data.bak"
+    local -a rows pk_values            # hide the records of the caller: the check below fills them
 
-    check_database || return 1
+    check_database_writable || return 1
 
-    # 1) write the temporary files (same permissions as the originals)
-    if ! at_meta_text > "$tmp_meta" 2>/dev/null; then
-        ok=0
-    elif ! chmod --reference="$meta" -- "$tmp_meta" 2>/dev/null; then
-        ok=0
-    fi
+    # 1) the table on disk must still be healthy (it may have been edited while the user was typing).
+    #    A change of the .meta alone is checked against these records.
+    load_valid_records || return 1
+    if (( with_data == 1 )); then check_rows="new_rows"; fi
 
+    # 2) the new files, as temporary files
+    rm -f -- "$tmp_meta" "$tmp_data" "$bak_meta" "$bak_data" 2>/dev/null     # leftovers of an earlier failure
+    at_meta_text > "$tmp_meta" 2>/dev/null || ok=0
     if (( ok == 1 && with_data == 1 )); then
-        if ! at_rows_text > "$tmp_data" 2>/dev/null; then
-            ok=0
-        elif ! chmod --reference="$data" -- "$tmp_data" 2>/dev/null; then
-            ok=0
-        fi
+        at_rows_text > "$tmp_data" 2>/dev/null || ok=0
     fi
 
-    if (( ok == 0 )); then
+    # 3) check the new files before anything is replaced
+    if (( ok == 1 )) && ! at_check_new "$tmp_meta" "$check_rows"; then
         rm -f -- "$tmp_meta" "$tmp_data" 2>/dev/null
+        echo "Error: The new table is not valid. Nothing was changed."
+        return 1
+    fi
+
+    # 4) the new files are read-only; a backup is made of each file that will be replaced
+    if (( ok == 1 )); then
+        chmod "$READONLY_MODE" -- "$tmp_meta" 2>/dev/null || ok=0
+        cp -p -- "$meta" "$bak_meta" 2>/dev/null || ok=0
+    fi
+    if (( ok == 1 && with_data == 1 )); then
+        chmod "$READONLY_MODE" -- "$tmp_data" 2>/dev/null || ok=0
+        cp -p -- "$data" "$bak_data" 2>/dev/null || ok=0
+    fi
+    if (( ok == 0 )); then
+        rm -f -- "$tmp_meta" "$tmp_data" "$bak_meta" "$bak_data" 2>/dev/null
         echo "Error: Failed to alter table '$selected_table'. Nothing was changed."
         return 1
     fi
 
-    # 2) replace the originals
+    # 5) replace the originals
     if (( with_data == 1 )); then
-        if ! mv -- "$tmp_data" "$data" 2>/dev/null; then ok=0; fi
+        mv -- "$tmp_data" "$data" 2>/dev/null || ok=0
     fi
     if (( ok == 1 )); then
-        if ! mv -- "$tmp_meta" "$meta" 2>/dev/null; then ok=0; fi
+        mv -- "$tmp_meta" "$meta" 2>/dev/null || ok=0
     fi
 
-    if (( ok == 0 )); then
-        rm -f -- "$tmp_meta" "$tmp_data" 2>/dev/null
-        echo "Error: Failed to save table '$selected_table'. Check the table before using it."
-        return 1
+    if (( ok == 1 )); then
+        rm -f -- "$bak_meta" "$bak_data" 2>/dev/null
+        return 0
     fi
-    return 0
+
+    # a move failed: put the originals back (the backups keep the old permissions)
+    if [[ -f "$bak_data" ]]; then mv -f -- "$bak_data" "$data" 2>/dev/null || restored=0; fi
+    if [[ -f "$bak_meta" ]]; then mv -f -- "$bak_meta" "$meta" 2>/dev/null || restored=0; fi
+    rm -f -- "$tmp_meta" "$tmp_data" 2>/dev/null
+    if (( restored == 1 )); then
+        echo "Error: Failed to alter table '$selected_table'. The original files were restored."
+    else
+        echo "Error: Failed to alter table '$selected_table', and the original files could not be fully restored."
+        echo "       Backup files (.bak) may still be in '$dir'. Check the table before using it."
+    fi
+    return 1
 }
 
 
@@ -153,7 +202,7 @@ at_add_column() {
         p="$choice"
     fi
 
-    cm_load_records || return
+    load_valid_records || return
 
     # the new structure: the old columns with the new one put at position p
     n_names=()
@@ -226,7 +275,7 @@ at_drop_column() {
         return
     fi
 
-    cm_load_records || return
+    load_valid_records || return
 
     # the new structure: every column except the dropped one
     n_names=()
@@ -309,7 +358,7 @@ at_change_type() {
     if [[ "$old_type" == "integer" ]]; then new_type="string"; else new_type="integer"; fi
     echo "Column '$name' is $old_type. It will become $new_type."
 
-    cm_load_records || return
+    load_valid_records || return
 
     # string -> integer: every existing value must be a valid integer
     if [[ "$new_type" == "integer" ]]; then
@@ -360,7 +409,7 @@ at_change_pk() {
         echo "'$name' is already the primary key. Nothing was changed."; return
     fi
 
-    cm_load_records || return
+    load_valid_records || return
 
     # the new key: no NULL, no duplicates.
     # values[j] = the value of row j+1, compared with every row before it.
@@ -395,6 +444,7 @@ at_change_pk() {
 at_rename_table() {
     local new old="$selected_table"
     local dir="$DB_ROOT/$current_db"
+    local -a rows pk_values
 
     echo
     echo "--- Rename Table ---"
@@ -413,7 +463,9 @@ at_rename_table() {
 
     cm_ask_yes_no "Rename table '$old' to '$new'?" || { echo "Cancelled. Nothing was changed."; return; }
 
-    check_database || return
+    # the table must still be healthy (the files keep their permissions: only the folder changes)
+    check_database_writable || return
+    load_valid_records || return
 
     if ! mv -- "$dir/$old.data" "$dir/$new.data" 2>/dev/null; then
         echo "Error: Failed to rename table '$old'. Nothing was changed."
@@ -443,7 +495,7 @@ alter_table() {
 
     echo
     echo "=== Alter Table ==="
-    check_database || return
+    check_database_writable || return
     select_table || return
 
     while true; do
@@ -461,7 +513,9 @@ alter_table() {
         if [[ ! -f "$data_file" ]]; then
             echo "Error: The data file of table '$selected_table' (.data) is missing."; return
         fi
-        ensure_permission "$data_file" rw || return
+
+        # the records must fit the structure, every time: a corrupted table is never altered
+        load_valid_records || return
 
         cm_show_structure
         echo

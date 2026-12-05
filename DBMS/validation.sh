@@ -4,7 +4,7 @@
 #  Loaded by main.sh with "source". Used by databases.sh and tables.sh.
 #    validate_name     - naming rules for databases, tables and columns
 #    read_menu_choice  - reads and checks a number (menus and choices)
-#    ensure_permission - adds a missing permission and tells the user
+#    ensure_permission - checks that a permission is there (it never changes one)
 #    validate_value    - checks a value against a column datatype (integer/string)
 #    merge_order       - puts the names in simple alphabetic order (A-Z)
 #    print_names / find_listed_name - show and search the ordered list
@@ -103,8 +103,9 @@ validate_name() {
 
 # ---------- Permissions ----------
 # $1 = path, $2 = needed permissions (any of: r w x)
-# If one is missing, adds it and tells the user.
-# Returns 1 (after printing an error) only if it cannot be added.
+# Only CHECKS. It never changes a permission: the table files are read-only on
+# purpose, and only the write operations decide when a file may be written.
+# Returns 1 (after printing an error) if one of the permissions is missing.
 ensure_permission() {
     local path="$1" needed="$2" missing="" p i
 
@@ -115,18 +116,7 @@ ensure_permission() {
 
     if [[ -z "$missing" ]]; then return 0; fi
 
-    if chmod "u+$missing" -- "$path" 2>/dev/null; then
-        # check again: the permission must really work now
-        for (( i = 0; i < ${#missing}; i++ )); do
-            test "-${missing:i:1}" "$path" || break
-        done
-        if (( i == ${#missing} )); then
-            echo "Note: Permission was missing, so '$missing' permission was added for you on '$path'."
-            return 0
-        fi
-    fi
-
-    echo "Error: Could not add '$missing' permission on '$path' (you may not be its owner)."
+    echo "Error: Missing '$missing' permission on '$path'."
     return 1
 }
 
