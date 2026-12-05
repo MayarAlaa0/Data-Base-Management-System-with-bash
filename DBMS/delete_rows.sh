@@ -28,10 +28,10 @@ dr_split_rows() {
     deleted_count=0
     shopt -u nocasematch                     # LIKE and = are case-sensitive
 
-    for r in "${!rows[@]}"; do
+    for (( r = 0; r < ${#rows[@]}; r++ )); do
         cm_split_record "${rows[r]}"
         if [[ "$mode" == "all" ]] || wh_row_matches; then
-            (( ++deleted_count ))
+            deleted_count=$((deleted_count + 1))
         else
             kept_rows+=("${rows[r]}")
         fi
@@ -43,24 +43,29 @@ dr_split_rows() {
 # If anything fails, the temporary file is removed and the original is untouched.
 dr_save_rows() {
     local temp_file="$DB_ROOT/$current_db/.$selected_table.data.del.tmp"
+    local ok=1
 
     check_database || return 1
 
-    if {
-        if (( ${#kept_rows[@]} > 0 )); then
-            printf '%s\n' "${kept_rows[@]}" > "$temp_file"
-        else
-            : > "$temp_file"
-        fi &&
-        chmod --reference="$data_file" -- "$temp_file" &&
-        mv -- "$temp_file" "$data_file"
-    } 2>/dev/null; then
-        return 0
+    if (( ${#kept_rows[@]} > 0 )); then
+        printf '%s\n' "${kept_rows[@]}" > "$temp_file" 2>/dev/null || ok=0
+    else
+        : > "$temp_file" 2>/dev/null || ok=0           # no record is left: an empty file
     fi
 
-    rm -f -- "$temp_file" 2>/dev/null
-    echo "Error: Failed to save the data file of '$selected_table'. The original data was not changed."
-    return 1
+    if (( ok == 1 )) && ! chmod --reference="$data_file" -- "$temp_file" 2>/dev/null; then
+        ok=0
+    fi
+    if (( ok == 1 )) && ! mv -- "$temp_file" "$data_file" 2>/dev/null; then
+        ok=0
+    fi
+
+    if (( ok == 0 )); then
+        rm -f -- "$temp_file" 2>/dev/null
+        echo "Error: Failed to save the data file of '$selected_table'. The original data was not changed."
+        return 1
+    fi
+    return 0
 }
 
 

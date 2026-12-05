@@ -36,19 +36,8 @@ wh_count=0     # number of conditions
 # Asks for at least one condition and fills the wh_* arrays.
 # Returns 1 if the user typed 0 (back) at the first column question.
 wh_ask_conditions() {
-    local i
-    local raw
-    local words
-    local index
-    local columns=()
-    local type
-    local op
-    local ops=()
-    local allowed
-    local value
-    local glob
-    local char
-    local connector=""
+    local i raw index type op allowed value glob char connector=""
+    local -a words columns=() ops=()
 
     wh_col=(); wh_op=(); wh_val=(); wh_glob=(); wh_conn=(); wh_count=0
 
@@ -69,11 +58,8 @@ wh_ask_conditions() {
         else
             ops=("=" "!=" "LIKE" "NOT LIKE" "IS NULL" "IS NOT NULL")
         fi
-        allowed=""
-        for (( i = 0; i < ${#ops[@]}; i++ )); do
-            if (( i > 0 )); then allowed+=", "; fi
-            allowed+="${ops[i]}"
-        done
+        printf -v allowed '%s, ' "${ops[@]}"          # "=, !=, ..., IS NOT NULL, "
+        allowed="${allowed%, }"                         # remove the last ", "
 
         echo
         echo "Operators for $type column '${col_names[index]}':"
@@ -111,8 +97,8 @@ wh_ask_conditions() {
         # ----- the value (IS NULL / IS NOT NULL need no value) -----
         value=""
         glob=""
-        if [[ "$op" != "IS NULL" && "$op" != "IS NOT NULL" ]]; then
-            if [[ "$op" == "LIKE" || "$op" == "NOT LIKE" ]]; then
+        if [[ "$op" != "IS "* ]]; then
+            if [[ "$op" == *LIKE ]]; then
                 echo "Pattern: % = any number of characters, _ = exactly one character. Case-sensitive."
             fi
             while true; do
@@ -133,15 +119,15 @@ wh_ask_conditions() {
                 break
             done
 
-            # LIKE: only % and _ are wildcards, every other character is matched as it is
-            if [[ "$op" == "LIKE" || "$op" == "NOT LIKE" ]]; then
+            # LIKE: % and _ are the only wildcards. Every other character gets a '\'
+            # in front of it, so Bash matches it as it is (even * ? [ ] and \).
+            if [[ "$op" == *LIKE ]]; then
                 for (( i = 0; i < ${#value}; i++ )); do
                     char="${value:i:1}"
                     case "$char" in
                         "%") glob+="*" ;;
                         "_") glob+="?" ;;
-                        "\\"|"*"|"?"|"["|"]"|"("|")"|"|"|"!"|"@"|"+") glob+="\\$char" ;;
-                        *) glob+="$char" ;;
+                        *)   glob+="\\$char" ;;
                     esac
                 done
             fi
@@ -162,9 +148,7 @@ wh_ask_conditions() {
 
         echo "  1) AND"
         echo "  2) OR"
-        while true; do
-            if read_menu_choice 2 "Connect it to the conditions above with [1-2]: "; then break; fi
-        done
+        until read_menu_choice 2 "Connect it to the conditions above with [1-2]: "; do :; done
         if [[ "$choice" == "1" ]]; then connector="AND"; else connector="OR"; fi
     done
 }
@@ -173,16 +157,17 @@ wh_ask_conditions() {
 # ---------- 2) Print the conditions as text ----------
 # Example:  WHERE age > 21 AND name LIKE 'A%' OR salary IS NULL
 wh_text() {
-    local k
+    local k name
     local text="WHERE"
     for (( k = 0; k < wh_count; k++ )); do
+        name="${col_names[wh_col[k]]}"
         if (( k > 0 )); then text+=" ${wh_conn[k]}"; fi
-        if [[ "${wh_op[k]}" == "IS NULL" || "${wh_op[k]}" == "IS NOT NULL" ]]; then
-            text+=" ${col_names[wh_col[k]]} ${wh_op[k]}"
+        if [[ "${wh_op[k]}" == "IS "* ]]; then
+            text+=" $name ${wh_op[k]}"
         elif [[ "${col_types[wh_col[k]]}" == "integer" ]]; then
-            text+=" ${col_names[wh_col[k]]} ${wh_op[k]} ${wh_val[k]}"
+            text+=" $name ${wh_op[k]} ${wh_val[k]}"
         else
-            text+=" ${col_names[wh_col[k]]} ${wh_op[k]} '${wh_val[k]}'"
+            text+=" $name ${wh_op[k]} '${wh_val[k]}'"
         fi
     done
     printf '%s' "$text"
@@ -236,10 +221,7 @@ wh_condition_true() {
 #   c1 OR c2 AND c3  =  c1 OR (c2 AND c3)
 # "group" is the AND-group being built, "total" is the OR of the finished groups.
 wh_row_matches() {
-    local k
-    local r
-    local group=0
-    local total=0
+    local k r group=0 total=0
 
     for (( k = 0; k < wh_count; k++ )); do
         if wh_condition_true "$k"; then r=1; else r=0; fi

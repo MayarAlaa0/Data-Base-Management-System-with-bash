@@ -2,16 +2,16 @@
 # ==========================================================
 #  Table operations for the connected database
 #  This file is loaded by main.sh with "source", so it can use:
-#    DB_ROOT, current_db, read_menu_choice, validate_name,
-#    ensure_permission, MAX_NAME_LEN, DIGITS      (validation.sh)
-#    cm_ask_yes_no, cm_choose_columns             (common.sh)
+#    DB_ROOT, current_db, read_menu_choice, validate_name, ensure_permission,
+#    MAX_NAME_LEN, pick_from_list, print_names, ORDERED_NAMES   (validation.sh)
+#    cm_ask_yes_no, cm_choose_columns                           (common.sh)
 #
 #  A table is two files inside its database folder:
 #    <table>.meta   one line per column ->  name:type:primary_key(yes/no)
 #    <table>.data   the rows, one per line, values separated by ':'
 #                   (an empty value = NULL, never in the primary key)
 #  Insert is in insert.sh, List Tables / Drop Table in list_drop.sh and
-#  Update Table in update_rows.sh. Delete From Table is loaded below.
+#  Update Table in update_rows.sh (all loaded by main.sh too).
 #  Select From Table is in select.sh, Alter Table in alter_table.sh.
 #  Any error prints a message and goes back to the Database Menu.
 # ==========================================================
@@ -52,36 +52,56 @@ check_database() {
 }
 
 # $1 = table name, $2 = content of the .meta file
-# Writes temporary files first, so a failure leaves nothing half-created
+# Step 1: write the two files as temporary files.
+# Step 2: move them to their real names.
+# If something fails, everything that was made is removed (the table is new,
+# so nothing old can be lost).
 save_table() {
-    local table="$1" content="$2"
+    local table="$1" content="$2" ok=1
     local path="$DB_ROOT/$current_db/$table"
-    local tmp_meta="$DB_ROOT/$current_db/.$table.meta.tmp"
-    local tmp_data="$DB_ROOT/$current_db/.$table.data.tmp"
+    local tmp_meta="$DB_ROOT/$current_db/.$table.meta.new.tmp"
+    local tmp_data="$DB_ROOT/$current_db/.$table.data.new.tmp"
 
-    if {
-        printf '%s' "$content" > "$tmp_meta" &&
-        chmod u+rwx "$tmp_meta" &&
-        : > "$tmp_data" &&
-        chmod u+rwx "$tmp_data" &&
-        mv -- "$tmp_data" "$path.data" &&
-        mv -- "$tmp_meta" "$path.meta"
-    } 2>/dev/null; then
-        return 0
+    # 1) the temporary files
+    if ! printf '%s' "$content" > "$tmp_meta" 2>/dev/null; then
+        ok=0
+    elif ! : > "$tmp_data" 2>/dev/null; then
+        ok=0
+    elif ! chmod u+rwx -- "$tmp_meta" "$tmp_data" 2>/dev/null; then
+        ok=0
     fi
 
-    # something failed: remove whatever was made
-    rm -f -- "$tmp_meta" "$tmp_data" "$path.data" "$path.meta" 2>/dev/null
+    # 2) the real names
+    if (( ok == 1 )); then
+        if ! mv -- "$tmp_data" "$path.data" 2>/dev/null; then
+            ok=0
+        elif ! mv -- "$tmp_meta" "$path.meta" 2>/dev/null; then
+            ok=0
+        fi
+    fi
+
+    if (( ok == 0 )); then
+        rm -f -- "$tmp_meta" "$tmp_data" "$path.data" "$path.meta" 2>/dev/null
+        return 1
+    fi
+    return 0
+}
+
+# $1 = a column name. Returns 0 if col_names already has it (letter case is ignored).
+column_name_is_used() {
+    local c
+    for c in "${col_names[@]}"; do
+        if [[ "${c,,}" == "${1,,}" ]]; then return 0; fi
+    done
     return 1
 }
 
 create_table() {
-    local table column count i key content=""
+    local table column i key content=""
     # These locals hide the structure of the last used table and let the common
     # functions (cm_choose_columns -> cm_show_structure) work on the table being built.
     local selected_table="" pk_index=0
     local -a col_names=() col_types=() columns=()
-    local -A used=()            # column names already taken (lower case)
 
     echo
     echo "=== Create Table ==="
@@ -109,7 +129,7 @@ create_table() {
         while true; do
             IFS= read -r -p "Enter column name: " column || { echo; exit 0; }
             validate_name "$column" "Column" || continue
-            if [[ -n "${used[${column,,}]}" ]]; then
+            if column_name_is_used "$column"; then
                 echo "Error: Column '$column' is duplicated (names are not case-sensitive)."
                 continue
             fi
@@ -120,7 +140,6 @@ create_table() {
         echo "  1) integer   2) string"
         until read_menu_choice 2 "Choose datatype [1-2]: "; do :; done
 
-        used[${column,,}]=1
         col_names+=("$column")
         if [[ "$choice" == "1" ]]; then col_types+=("integer"); else col_types+=("string"); fi
 
@@ -139,10 +158,8 @@ create_table() {
     cm_choose_columns one || { echo "Cancelled. Table '$table' was not created."; return; }
     pk_index=$(( columns[0] + 1 ))
 
-    count="${#col_names[@]}"
-    for (( i = 0; i < count; i++ )); do
-        key="no"
-        (( i + 1 == pk_index )) && key="yes"
+    for (( i = 0; i < ${#col_names[@]}; i++ )); do
+        if (( i + 1 == pk_index )); then key="yes"; else key="no"; fi
         content+="${col_names[i]}:${col_types[i]}:$key"$'\n'
     done
 
@@ -158,7 +175,7 @@ create_table() {
 }
 
 
-# ---------- 4) Insert Into Table ----------
+# ---------- Table helpers----------
 
 selected_table=""      # table chosen by select_table
 col_names=()           # filled by load_table_meta: column names, in order
@@ -174,59 +191,29 @@ list_table_names() {
         sed 's/\.[^.]*$//' | sort -u
 }
 
-# Shows the tables and asks for a table number or name until it is valid and exists.
-# Puts the table name (as stored on disk) in $selected_table.
+# Shows ALL the tables (damaged ones too, so they can be reported when chosen)
+# and asks for a table number or name. Puts the name in $selected_table.
 # Returns 1 (after printing a message) if there is no table to choose.
 select_table() {
-    local tables name t
-    local -a list=()
-
-    tables=$(list_table_names)
-    if [[ -z "$tables" ]]; then
+    mapfile -t ORDERED_NAMES < <(list_table_names)
+    if (( ${#ORDERED_NAMES[@]} == 0 )); then
         echo "No tables found in '$current_db'. Create one first (option 1)."; return 1
     fi
-    mapfile -t list <<< "$tables"
 
-    echo "$tables" | nl -w3 -s') '
+    print_names
     echo
-
-    while true; do
-        IFS= read -r -p "Enter table number or name: " name || { echo; exit 0; }
-
-        # a menu number (table names can never be only digits, so this is not ambiguous)
-        if [[ "$name" =~ ^[$DIGITS]+$ ]]; then
-            if [[ "$name" =~ ^0[$DIGITS]+$ ]]; then
-                echo "Error: '$name' has leading zeros. Type the number plainly (e.g. 1)."
-            elif (( ${#name} > 10 )) || (( 10#$name < 1 || 10#$name > ${#list[@]} )); then
-                echo "Error: '$name' is not in the table list. Choose a number between 1 and ${#list[@]}."
-            else
-                selected_table="${list[10#$name - 1]}"
-                return 0
-            fi
-            continue
-        fi
-
-        validate_name "$name" "Table" || continue
-
-        # find the table (letter case is ignored: 'STUDENTS' finds 'students')
-        selected_table=""
-        for t in "${list[@]}"; do
-            if [[ "${t,,}" == "${name,,}" ]]; then selected_table="$t"; break; fi
-        done
-
-        [[ -n "$selected_table" ]] && return 0
-        echo "Error: Table '$name' does not exist."
-    done
+    pick_from_list "Table" "Enter table number or name: "
+    selected_table="$picked"
 }
 
 # $1 = path of the .meta file
 # Fills col_names, col_types and pk_index.
 # Returns 1 (after printing an error) if the file is missing, unreadable or damaged.
-# A valid .meta has one line per column (name:type:key), valid and different
+# A valid .meta has 1 to MAX_COLUMNS lines (name:type:key), valid and different
 # column names, type integer or string, key yes or no, and exactly one "yes".
+# (A Windows line ending "\r" makes the key "yes\r", so such a file is damaged.)
 load_table_meta() {
     local meta="$1" line name type key colons lineno=0 pk_count=0
-    local -A seen=()
 
     col_names=(); col_types=(); pk_index=0
 
@@ -236,7 +223,7 @@ load_table_meta() {
     ensure_permission "$meta" r || return 1
 
     while IFS= read -r line || [[ -n "$line" ]]; do
-        (( ++lineno ))
+        lineno=$((lineno + 1))
 
         colons="${line//[^:]/}"
         if (( ${#colons} != 2 )); then
@@ -246,7 +233,7 @@ load_table_meta() {
 
         if ! validate_name "$name" "Column" > /dev/null; then
             echo "Error: The .meta file of '$selected_table' is damaged (line $lineno: invalid column name '$name')."; return 1
-        elif [[ -n "${seen[${name,,}]}" ]]; then
+        elif column_name_is_used "$name"; then
             echo "Error: The .meta file of '$selected_table' is damaged (line $lineno: column '$name' is duplicated)."; return 1
         elif [[ "$type" != "integer" && "$type" != "string" ]]; then
             echo "Error: The .meta file of '$selected_table' is damaged (line $lineno: unsupported datatype '$type')."; return 1
@@ -254,17 +241,18 @@ load_table_meta() {
             echo "Error: The .meta file of '$selected_table' is damaged (line $lineno: primary key must be yes or no, not '$key')."; return 1
         fi
 
-        seen[${name,,}]=1
         col_names+=("$name")
         col_types+=("$type")
         if [[ "$key" == "yes" ]]; then
             pk_index=$lineno
-            (( ++pk_count ))
+            pk_count=$((pk_count + 1))
         fi
     done < "$meta"
 
     if (( lineno == 0 )); then
         echo "Error: The .meta file of '$selected_table' is empty."; return 1
+    elif (( lineno > MAX_COLUMNS )); then
+        echo "Error: The .meta file of '$selected_table' is damaged ($lineno columns, the maximum is $MAX_COLUMNS)."; return 1
     elif (( pk_count == 0 )); then
         echo "Error: The .meta file of '$selected_table' is damaged (no primary key column)."; return 1
     elif (( pk_count > 1 )); then
@@ -320,10 +308,3 @@ database_menu() {
         esac
     done
 }
-
-# Load Delete From Table after the table functions are defined.
-source "$(dirname "${BASH_SOURCE[0]}")/delete_rows.sh" || {
-    echo "Error: Failed to load delete_rows.sh."
-    return 1
-}
-

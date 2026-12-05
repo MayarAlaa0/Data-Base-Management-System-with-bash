@@ -7,11 +7,9 @@
 #        wh_ask_conditions, wh_text, wh_row_matches (where.sh)
 #        cm_split_record, cm_ask_yes_no, cm_load_records, cm_choose_columns (common.sh)
 #
-#  Two ways to choose the records, ONE common update process:
-#    "row"   one record, chosen by its row number
-#    "where" every record that matches a WHERE condition
-#  Both fill match_rows (positions of the records), then ur_update_records
-#  does the rest: columns -> new values -> changes -> confirm -> save.
+#  The records to update are chosen ONLY with a WHERE condition.
+#  The table is not shown and no row number is asked.
+#  Steps:  columns -> new values -> WHERE -> number of matches -> confirm -> save
 #
 #  Storage: <table>.data = one record per line, values separated by ':'
 #  NULL = an EMPTY value, for example  105:Mona::6000
@@ -19,45 +17,33 @@
 #  Keys: 0 = Back,  :q while typing a value = cancel.
 #
 #  Shared variables (declared "local" in update_rows, so nothing leaks out):
-#  rows, pk_values, new_rows, match_rows, columns, REC, CUR, NEWREC,
-#  NEW_VALUE, changed_rows, mode
+#  rows, pk_values, new_rows, match_rows, columns, REC, NEWREC,
+#  NEW_VALUE, changed_rows
 #
 #  Order of the calls:
-#    update_rows -> ur_pick_records -> ur_update_records
-#                   -> ur_pick_columns -> ur_apply_changes -> ur_save_record
+#    update_rows -> ur_update_records
+#                   -> cm_choose_columns -> ur_ask_new_values
+#                   -> ur_pick_records (WHERE) -> ur_apply_changes -> ur_save_record
 # ==========================================================
 
 
-# $1 = title, the rest = positions of the records to show (none = all records).
-# "No" is the row number the user types to choose a record.
-ur_show_table() {
-    local title="$1"
-    local position i
-
-    shift
-    local list=("$@")
-    if (( ${#list[@]} == 0 )); then
-        list=("${!rows[@]}")              # all positions: 0 1 2 ...
-    fi
-
-    echo
-    echo "$title"
-    echo "--------------------"
-
-    printf "No\t"
-    for (( i = 0; i < ${#col_names[@]}; i++ )); do
-        printf "%s\t" "${col_names[i]}"
-    done
-    echo
-
-    for position in "${list[@]}"; do
-        cm_split_record "${rows[position]}"
-        printf "%s\t" "$((position + 1))"
-        for (( i = 0; i < ${#col_names[@]}; i++ )); do
-            printf "%s\t" "${REC[i]:-NULL}"
+# $1 = a new primary key value. Returns 0 if a record that is NOT being
+# updated already has it. The rows in match_rows are skipped, so a row may
+# keep its current value. (called after the WHERE, when match_rows is filled)
+ur_pk_taken() {
+    local p m skip
+    for (( p = 0; p < ${#pk_values[@]}; p++ )); do
+        skip=0
+        for m in "${match_rows[@]}"; do
+            if (( m == p )); then skip=1; break; fi
         done
-        echo
+        if (( skip == 1 )); then continue; fi
+
+        if [[ "${pk_values[p]}" == "$1" ]]; then
+            return 0
+        fi
     done
+    return 1
 }
 
 
@@ -65,17 +51,15 @@ ur_show_table() {
 # Returns 2 if the user typed :q (cancel).
 ur_ask_value() {
     local i="$1"
-    local value p
+    local value
     local label="${col_names[i]} (${col_types[i]})"
-    local old_text="${CUR[i]:-NULL}"
 
-    (( i + 1 == pk_index )) && label+=" (primary key)"
-    (( ${#match_rows[@]} > 1 )) && old_text="different in each record"
+    if (( i + 1 == pk_index )); then label+=" (primary key)"; fi
 
     while true; do
-        IFS= read -r -p "New value for $label, now '$old_text' [:q = cancel]: " value || { echo; exit 0; }
+        IFS= read -r -p "New value for $label [:q = cancel]: " value || { echo; exit 0; }
 
-        [[ "$value" == ":q" ]] && return 2
+        if [[ "$value" == ":q" ]]; then return 2; fi
 
         # empty = NULL (never allowed in the primary key)
         if [[ -z "$value" ]]; then
@@ -102,16 +86,8 @@ ur_ask_value() {
         # same rules as Insert
         validate_value "$value" "${col_types[i]}" "${col_names[i]}" || continue
 
-        # primary key: no OTHER record may have this value
-        # (only one record can reach here, so it is match_rows[0])
-        if (( i + 1 == pk_index )); then
-            for (( p = 0; p < ${#pk_values[@]}; p++ )); do
-                if (( p != match_rows[0] )) && [[ "${pk_values[p]}" == "$value" ]]; then
-                    echo "Error: Primary key '$value' already exists."
-                    continue 2
-                fi
-            done
-        fi
+        # (the primary key duplicate check is done in ur_pick_records,
+        #  after the WHERE, when the records to update are known)
 
         NEW_VALUE="$value"
         return 0
@@ -119,20 +95,79 @@ ur_ask_value() {
 }
 
 
-# Asks the new values, builds new_rows, shows the changes and asks to confirm.
-# The file is NOT touched here.
-# Returns 0 = confirmed, 1 = nothing changed / user said no, 2 = cancelled with :q
-ur_apply_changes() {
-    local i r new_line
+# Asks the new value of every chosen column ("columns").
+# The answers go into NEWREC (NEWREC[i] = new value of column i, "" = NULL).
+# Returns 2 if the user typed :q (cancel).
+ur_ask_new_values() {
+    local i
 
-    # 1) one new value for each chosen column
-    NEWREC=("${CUR[@]}")
+    NEWREC=()
+    echo
+    echo "--- New values (:q = back to the column choice) ---"
     for i in "${columns[@]}"; do
         ur_ask_value "$i" || return 2
         NEWREC[i]="$NEW_VALUE"
     done
+    return 0
+}
 
-    # 2) the new line of every matched record (the others stay as they are)
+
+# Returns 0 if the primary key column is one of the chosen "columns".
+ur_pk_chosen() {
+    local i
+    for i in "${columns[@]}"; do
+        if (( i + 1 == pk_index )); then return 0; fi
+    done
+    return 1
+}
+
+
+# Asks the WHERE condition and fills match_rows (positions of the matching records).
+# Shows how many records match. The table itself is not shown.
+# Returns 0 = ok, 1 = back (0 at the first column question), 2 = ask the WHERE again
+ur_pick_records() {
+    local i
+
+    echo
+    echo "--- WHERE: which records to update (0 = back to the column choice) ---"
+    wh_ask_conditions || return 1
+
+    match_rows=()
+    for (( i = 0; i < ${#rows[@]}; i++ )); do
+        cm_split_record "${rows[i]}"
+        if wh_row_matches; then match_rows+=("$i"); fi
+    done
+
+    echo
+    if (( ${#match_rows[@]} == 0 )); then
+        echo "No records match the WHERE condition: $(wh_text)"
+        return 2
+    fi
+    echo "${#match_rows[@]} record(s) match: $(wh_text)"
+
+    # the primary key cannot get the SAME value in several records
+    if (( ${#match_rows[@]} > 1 )) && ur_pk_chosen; then
+        echo "Error: The primary key '${col_names[pk_index - 1]}' must stay unique, so it cannot be updated in ${#match_rows[@]} records at once. Change the WHERE condition."
+        return 2
+    fi
+
+    # the new primary key must not belong to a record that is NOT being updated
+    # (the matched record may keep its own current value)
+    if ur_pk_chosen && ur_pk_taken "${NEWREC[pk_index - 1]}"; then
+        echo "Error: Primary key '${NEWREC[pk_index - 1]}' already exists in another record. Change the WHERE condition."
+        return 2
+    fi
+    return 0
+}
+
+
+# Builds new_rows from match_rows and NEWREC, shows the changes and asks to confirm.
+# The file is NOT touched here.
+# Returns 0 = confirmed, 1 = nothing changed / user said no
+ur_apply_changes() {
+    local i r new_line
+
+    # the new line of every matched record (the others stay as they are)
     changed_rows=0
     new_rows=("${rows[@]}")
     for r in "${match_rows[@]}"; do
@@ -140,7 +175,14 @@ ur_apply_changes() {
         for i in "${columns[@]}"; do
             REC[i]="${NEWREC[i]}"
         done
-        new_line=$(IFS=:; printf '%s' "${REC[*]}")
+
+        # join the values with ':'
+        new_line=""
+        for (( i = 0; i < ${#col_names[@]}; i++ )); do
+            new_line+=":${REC[i]}"
+        done
+        new_line="${new_line:1}"          # remove the first ':'
+
         if [[ "$new_line" != "${rows[r]}" ]]; then
             new_rows[r]="$new_line"
             changed_rows=$((changed_rows + 1))
@@ -152,22 +194,15 @@ ur_apply_changes() {
         return 1
     fi
 
-    # 3) show the changes
+    # show the changes
     echo
-    if (( ${#match_rows[@]} == 1 )); then
-        echo "Changes for row $((match_rows[0] + 1)):"
-        for i in "${columns[@]}"; do
-            echo "  ${col_names[i]}: ${CUR[i]:-NULL} -> ${NEWREC[i]:-NULL}"
-        done
-    else
-        echo "Changes (${#match_rows[@]} record(s) match, $changed_rows will change):"
-        for i in "${columns[@]}"; do
-            echo "  ${col_names[i]} -> ${NEWREC[i]:-NULL}"
-        done
-    fi
+    echo "Changes (${#match_rows[@]} record(s) match, $changed_rows will change):"
+    for i in "${columns[@]}"; do
+        echo "  ${col_names[i]} -> ${NEWREC[i]:-NULL}"
+    done
 
-    # 4) confirm
-    if ! cm_ask_yes_no "Save these changes?"; then
+    # confirm
+    if ! cm_ask_yes_no "Save these changes to ${#match_rows[@]} matching record(s)?"; then
         echo "Cancelled. Nothing was changed."
         return 1
     fi
@@ -179,79 +214,56 @@ ur_apply_changes() {
 # If anything fails, the temporary file is removed and the original is untouched.
 ur_save_record() {
     local temp_file="$DB_ROOT/$current_db/.$selected_table.data.upd.tmp"
+    local ok=1
 
     check_database || return 1
 
-    if printf '%s\n' "${new_rows[@]}" > "$temp_file" 2>/dev/null &&
-       chmod --reference="$data_file" -- "$temp_file" 2>/dev/null &&
-       mv -- "$temp_file" "$data_file" 2>/dev/null; then
-        return 0
+    if ! printf '%s\n' "${new_rows[@]}" > "$temp_file" 2>/dev/null; then
+        ok=0
+    elif ! chmod --reference="$data_file" -- "$temp_file" 2>/dev/null; then
+        ok=0
+    elif ! mv -- "$temp_file" "$data_file" 2>/dev/null; then
+        ok=0
     fi
 
-    rm -f -- "$temp_file" 2>/dev/null
-    echo "Error: Failed to save the data file of '$selected_table'. The original data was not changed."
-    return 1
+    if (( ok == 0 )); then
+        rm -f -- "$temp_file" 2>/dev/null
+        echo "Error: Failed to save the data file of '$selected_table'. The original data was not changed."
+        return 1
+    fi
+    return 0
 }
 
 
-# Asks which columns to update. The answer goes into "columns".
-#   row mode  : menu  1 = entire record, 2 = specific columns, 0 = back
-#   where mode: always specific columns
-# Returns 1 if the user went back.
-ur_pick_columns() {
-    local i
-
-    if [[ "$mode" == "where" ]]; then
-        cm_choose_columns
-        return
-    fi
-
-    while true; do
-        echo
-        echo "Row $((match_rows[0] + 1)):"
-        for (( i = 0; i < ${#col_names[@]}; i++ )); do
-            echo "  ${col_names[i]} = ${CUR[i]:-NULL}"
-        done
-        echo
-        echo "1. Update Entire Record"
-        echo "2. Update Specific Columns"
-        echo "0. Back"
-        read_menu_choice 2 "Enter your choice [0-2]: " 0 || continue
-
-        case "$choice" in
-            0) return 1 ;;
-            1) columns=("${!col_names[@]}"); return 0 ;;      # all columns: 0 1 2 ...
-            2) cm_choose_columns && return 0 ;;                # 0 there = back to this menu
-        esac
-    done
-}
-
-
-# The common update process (uses $mode and match_rows).
-# columns -> new values -> changes -> confirm -> save
-# Returns 0 if the file was saved, 1 otherwise.
+# The update process:
+# columns -> new values -> WHERE -> number of matches -> changes -> confirm -> save
+# Returns 0 if the file was saved, 1 if the user went back (or the save failed).
 ur_update_records() {
     local result
 
-    cm_split_record "${rows[match_rows[0]]}"
-    CUR=("${REC[@]}")                  # the first matched record (old values)
-
     while true; do
-        ur_pick_columns || return 1
+        # 1) which columns to change (0 = back to the table list)
+        echo
+        echo "--- UPDATE: choose the columns to change (0 = back to the table list) ---"
+        cm_choose_columns || return 1
 
-        # the primary key cannot get the SAME value in several records
-        if (( ${#match_rows[@]} > 1 )) && [[ " ${columns[*]} " == *" $((pk_index - 1)) "* ]]; then
-            echo "Error: The primary key '${col_names[pk_index - 1]}' must stay unique, so it cannot be updated in ${#match_rows[@]} records at once. Choose other columns."
+        # 2) the new values (:q = cancel, choose the columns again)
+        ur_ask_new_values
+        if (( $? == 2 )); then
+            echo "Cancelled. Nothing was changed."
             continue
         fi
 
-        ur_apply_changes
-        result=$?
-        if (( result == 2 )); then
-            echo "Cancelled. Nothing was changed."
-            continue                   # :q -> choose the columns again
-        fi
-        (( result == 1 )) && return 1
+        # 3) WHERE (asked again until some records match; 0 = back to the columns)
+        while true; do
+            ur_pick_records
+            result=$?
+            if (( result == 0 )); then break; fi
+            if (( result == 1 )); then continue 2; fi
+        done
+
+        # 4) changes -> confirm -> save
+        ur_apply_changes || continue
 
         ur_save_record || return 1
         echo "Done: $changed_rows row(s) updated in table '$selected_table'."
@@ -260,51 +272,11 @@ ur_update_records() {
 }
 
 
-# Shows the table and asks which records to update.
-# Fills match_rows and mode ("row" or "where").
-# Returns 1 = back to the table list, 2 = ask again (nothing chosen).
-ur_pick_records() {
-    local i
-
-    ur_show_table "Table: $selected_table"
-    echo
-    echo "1. Update one record (choose its row number)"
-    echo "2. Update all records that match a condition (WHERE)"
-    echo "0. Back"
-    until read_menu_choice 2 "Enter your choice [0-2]: " 0; do :; done
-
-    case "$choice" in
-        0)  return 1 ;;
-
-        1)  until read_menu_choice "${#rows[@]}" "Choose the row number to update (0 to go back): " 0; do :; done
-            [[ "$choice" == "0" ]] && return 2
-            match_rows=("$((choice - 1))")
-            mode="row" ;;
-
-        2)  wh_ask_conditions || return 2
-            match_rows=()
-            for (( i = 0; i < ${#rows[@]}; i++ )); do
-                cm_split_record "${rows[i]}"
-                wh_row_matches && match_rows+=("$i")
-            done
-            echo
-            if (( ${#match_rows[@]} == 0 )); then
-                echo "No records match: $(wh_text)"
-                return 2
-            fi
-            echo "${#match_rows[@]} record(s) match: $(wh_text)"
-            ur_show_table "Matching records" "${match_rows[@]}"
-            mode="where" ;;
-    esac
-    return 0
-}
-
-
 # ---------- Update Table (Database Menu option 7) ----------
 update_rows() {
-    local mode meta_file data_file changed_rows NEW_VALUE result
+    local meta_file data_file changed_rows NEW_VALUE
     local rows=() pk_values=() new_rows=() match_rows=() columns=()
-    local REC=() CUR=() NEWREC=()
+    local REC=() NEWREC=()
 
     echo
     echo "=== Update Table ==="
@@ -322,14 +294,14 @@ update_rows() {
         print_names
         echo
         pick_from_list "Table" "Enter table number or name (0 to go back): " back
-        (( $? == 2 )) && return
+        if (( $? == 2 )); then return; fi
 
         selected_table="$picked"
         meta_file="$DB_ROOT/$current_db/$selected_table.meta"
         data_file="$DB_ROOT/$current_db/$selected_table.data"
         load_table_meta "$meta_file" || continue
 
-        # STEP 2 + 3: choose the records, then update them
+        # STEP 2: columns, new values, WHERE, confirm, save
         # (the file is read again every time, so the table is always up to date)
         while true; do
             check_database || break
@@ -339,13 +311,10 @@ update_rows() {
                 break
             fi
 
-            ur_pick_records
-            result=$?
-            (( result == 1 )) && break         # back to the table list
-            (( result == 2 )) && continue      # ask again
-
             if ur_update_records; then
-                cm_ask_yes_no "Do you want to update another record?" || return
+                cm_ask_yes_no "Do you want to run another update?" || return
+            else
+                break                                   # back to the table list
             fi
         done
     done
