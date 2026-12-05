@@ -1,11 +1,12 @@
 #!/bin/bash
 # ==========================================================
 #  Update Table  -  Database Menu option 7   (loaded by main.sh with "source")
-#  Uses: check_database, load_table_meta, selected_table, col_names, col_types,
+#  Uses: check_database, check_database_writable, load_table_meta, load_valid_records,
+#        check_records, READONLY_MODE, selected_table, col_names, col_types,
 #        pk_index (tables.sh) | load_tables (list_drop.sh)
 #        read_menu_choice, pick_from_list, print_names, validate_value (validation.sh)
 #        wh_ask_conditions, wh_text, wh_row_matches (where.sh)
-#        cm_split_record, cm_ask_yes_no, cm_load_records, cm_choose_columns (common.sh)
+#        cm_split_record, cm_ask_yes_no, cm_choose_columns (common.sh)
 #
 #  The records to update are chosen ONLY with a WHERE condition.
 #  The table is not shown and no row number is asked.
@@ -15,6 +16,11 @@
 #  NULL = an EMPTY value, for example  105:Mona::6000
 #  ${x:-NULL} means "x, or the word NULL when x is empty".
 #  Keys: 0 = Back,  :q while typing a value = cancel.
+#
+#  Safety: the table is checked before it is used (a corrupted table is never
+#  updated), the new data is checked before it is saved, and the new .data file
+#  is made read-only (444) before it replaces the old one. The old file is not
+#  touched until that move, so a failure leaves it as it was.
 #
 #  Shared variables (declared "local" in update_rows, so nothing leaks out):
 #  rows, pk_values, new_rows, match_rows, columns, REC, NEWREC,
@@ -211,16 +217,26 @@ ur_apply_changes() {
 
 
 # Writes new_rows to a temporary file, then mv replaces the .data file in one step.
+# The new data is checked first, and the temporary file is made read-only (444) before
+# the move, so the .data file is never writable. The old file is not opened for writing.
 # If anything fails, the temporary file is removed and the original is untouched.
 ur_save_record() {
     local temp_file="$DB_ROOT/$current_db/.$selected_table.data.upd.tmp"
     local ok=1
 
-    check_database || return 1
+    check_database_writable || return 1
+
+    # the new data must be valid (types, primary key empty / repeated) before it is written
+    if ! check_records new_rows; then
+        echo "Error: The new data is not valid. The original data was not changed."
+        return 1
+    fi
+
+    rm -f -- "$temp_file" 2>/dev/null                  # a leftover of an earlier failure
 
     if ! printf '%s\n' "${new_rows[@]}" > "$temp_file" 2>/dev/null; then
         ok=0
-    elif ! chmod --reference="$data_file" -- "$temp_file" 2>/dev/null; then
+    elif ! chmod "$READONLY_MODE" -- "$temp_file" 2>/dev/null; then
         ok=0
     elif ! mv -- "$temp_file" "$data_file" 2>/dev/null; then
         ok=0
@@ -280,7 +296,7 @@ update_rows() {
 
     echo
     echo "=== Update Table ==="
-    check_database || return
+    check_database_writable || return
     load_tables                        # list_drop.sh: valid tables (A-Z) in ORDERED_NAMES
 
     if (( ${#ORDERED_NAMES[@]} == 0 )); then
@@ -302,10 +318,10 @@ update_rows() {
         load_table_meta "$meta_file" || continue
 
         # STEP 2: columns, new values, WHERE, confirm, save
-        # (the file is read again every time, so the table is always up to date)
+        # (the file is read and checked again every time, so a corrupted table is never updated)
         while true; do
-            check_database || break
-            cm_load_records || break
+            check_database_writable || break
+            load_valid_records || break
             if (( ${#rows[@]} == 0 )); then
                 echo "Table '$selected_table' has no records. Insert some records first."
                 break
@@ -319,3 +335,4 @@ update_rows() {
         done
     done
 }
+

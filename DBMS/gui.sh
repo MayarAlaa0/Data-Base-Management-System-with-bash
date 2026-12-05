@@ -57,6 +57,12 @@ GZ_TITLE="Bash DBMS"
 GZ_SEP=$'\x1e'          # separator of the values of a zenity form (never typed by a user)
 GZ_MSG=""               # text printed by the last gz_call
 FORM_VALUES=()          # values returned by gz_form
+GZ_FORM_PAGE=8          # max fields in one form window (more = several pages)
+
+# Rules shown when a name is asked (one short line each, so the dialog stays narrow)
+GZ_NAME_RULES="English letters, numbers and _ only.
+Must start with a letter, max $MAX_NAME_LEN characters.
+No spaces, no MySQL reserved keywords."
 
 
 # ==========================================================
@@ -71,6 +77,8 @@ gz_esc() {
 }
 
 # Dialog heading: big blue title + grey sub text. $1 = title, $2 = sub text (plain)
+# ONLY for dialogs that understand markup: --list, --forms, --info, --error,
+# --warning, --question. NOT for --entry (see gz_entry).
 gz_head() {
     printf "<span size='x-large' weight='bold' foreground='#3584e4'>%s</span>" "$(gz_esc "$1")"
     if [[ -n "$2" ]]; then
@@ -89,8 +97,13 @@ gz_confirm() {
 }
 
 # $1 = title, $2 = sub text, $3 = default value. Prints the typed text.
+# zenity --entry shows --text as PLAIN text (no Pango markup, so no gz_head here)
+# and treats "_" as a keyboard shortcut marker, so every "_" is doubled to be shown.
 gz_entry() {
-    zenity --entry --title="$GZ_TITLE" --width=480 --text="$(gz_head "$1" "$2")" --entry-text="$3"
+    local text="$1"
+    [[ -n "$2" ]] && text+=$'\n\n'"$2"
+    text="${text//_/__}"
+    zenity --entry --title="$GZ_TITLE - $1" --width=480 --text="$text" --entry-text="$3"
 }
 
 # Runs a backend function here (not in a subshell) and keeps its output in GZ_MSG.
@@ -126,23 +139,36 @@ gz_menu() {
 }
 
 # A form with one text field per label. The values go into FORM_VALUES.
+# Long forms are split into pages of GZ_FORM_PAGE fields, so the window never
+# gets taller than the screen (a too tall window is pushed down by the desktop).
 # $1 = title, $2 = sub text, then the labels. Returns 1 on cancel.
 gz_form() {
-    local title="$1" sub="$2" l out n
+    local title="$1" sub="$2" l out n s pages psub
     shift 2
-    n=$#
-    local -a args=()
-    for l in "$@"; do args+=("--add-entry=$l"); done
+    local -a labels=("$@") chunk=() args=() vals=()
+    n=${#labels[@]}
+    pages=$(( (n + GZ_FORM_PAGE - 1) / GZ_FORM_PAGE ))
+    FORM_VALUES=()
 
-    out=$(zenity --forms --title="$GZ_TITLE" --width=520 --text="$(gz_head "$title" "$sub")" \
-          --separator="$GZ_SEP" --ok-label="OK" --cancel-label="Cancel" "${args[@]}") || return 1
+    for (( s = 0; s < n; s += GZ_FORM_PAGE )); do
+        chunk=("${labels[@]:s:GZ_FORM_PAGE}")
+        args=()
+        for l in "${chunk[@]}"; do args+=("--add-entry=$l"); done
 
-    # the extra separator keeps an empty last value (NULL), like cm_split_record
-    IFS="$GZ_SEP" read -r -a FORM_VALUES <<< "$out$GZ_SEP"
-    if (( ${#FORM_VALUES[@]} != n )); then
-        gz_error "The form returned ${#FORM_VALUES[@]} value(s) but $n were expected."
-        return 1
-    fi
+        psub="$sub"
+        if (( pages > 1 )); then psub+=$'\n'"Page $(( s / GZ_FORM_PAGE + 1 )) of $pages"; fi
+
+        out=$(zenity --forms --title="$GZ_TITLE" --width=520 --text="$(gz_head "$title" "$psub")" \
+              --separator="$GZ_SEP" --ok-label="OK" --cancel-label="Cancel" "${args[@]}") || return 1
+
+        # the extra separator keeps an empty last value (NULL), like cm_split_record
+        IFS="$GZ_SEP" read -r -a vals <<< "$out$GZ_SEP"
+        if (( ${#vals[@]} != ${#chunk[@]} )); then
+            gz_error "The form returned ${#vals[@]} value(s) but ${#chunk[@]} were expected."
+            return 1
+        fi
+        FORM_VALUES+=("${vals[@]}")
+    done
     return 0
 }
 
@@ -254,7 +280,7 @@ gz_structure_text() {
     local i mark shown=0
     if (( ${#col_names[@]} == 0 )); then printf '(no columns yet)'; return; fi
     for (( i = 0; i < ${#col_names[@]}; i++ )); do
-        if (( shown >= 15 )); then printf '... and %d more column(s)' $(( ${#col_names[@]} - shown )); break; fi
+        if (( shown >= 10 )); then printf '... and %d more column(s)' $(( ${#col_names[@]} - shown )); break; fi
         mark=""
         if (( i + 1 == pk_index )); then mark="  [PRIMARY KEY]"; fi
         printf '%d) %s (%s)%s\n' "$((i + 1))" "${col_names[i]}" "${col_types[i]}" "$mark"
@@ -303,7 +329,10 @@ gz_where() {
         value=""; glob=""
         if [[ "$op" != "IS "* ]]; then
             hint="Compare '${col_names[index]}' ($type) with:"
-            if [[ "$op" == *LIKE ]]; then hint+=$'\n'"Pattern: % = any number of characters, _ = exactly one. Case-sensitive."; fi
+            if [[ "$op" == *LIKE ]]; then
+                hint+=$'\n'"Pattern: % = any number of characters, _ = exactly one."
+                hint+=$'\n'"Case-sensitive."
+            fi
 
             while true; do
                 value=$(gz_entry "WHERE ${col_names[index]} $op" "$hint" "$value") || continue 2
@@ -355,7 +384,7 @@ gz_create_database() {
 
     gz_call ensure_permission "$DB_ROOT" rwx || { gz_fail; return; }
     while true; do
-        name=$(gz_entry "Create Database" "English letters, numbers and _ only. Must start with a letter, max $MAX_NAME_LEN characters, no spaces, no MySQL reserved keywords." "$name") || return
+        name=$(gz_entry "Create Database" "$GZ_NAME_RULES" "$name") || return
         if ! gz_call validate_name "$name" "Database"; then gz_fail; continue; fi
 
         load_databases
@@ -376,7 +405,7 @@ gz_create_database() {
 }
 
 gz_list_databases() {
-    gz_pick_database "Databases" "All databases (double-click is not needed, press Close)." "Close" "Close" > /dev/null
+    gz_pick_database "Databases" "All databases. Press Close when done." "Close" "Close" > /dev/null
 }
 
 gz_drop_database() {
@@ -422,7 +451,7 @@ gz_create_table() {
 
     # table name
     while true; do
-        table=$(gz_entry "Create Table" "English letters, numbers and _ only. Must start with a letter, max $MAX_NAME_LEN characters, no spaces, no MySQL reserved keywords." "$table") || return
+        table=$(gz_entry "Create Table" "$GZ_NAME_RULES" "$table") || return
         if ! gz_call validate_name "$table" "Table"; then gz_fail; continue; fi
         if ! gz_call table_name_is_free "$table"; then gz_fail; continue; fi
         break
@@ -433,8 +462,12 @@ gz_create_table() {
     while true; do
         msg="Table '$table' - column $(( ${#col_names[@]} + 1 ))"
         if (( ${#col_names[@]} > 0 )); then
-            msg+=$'\n'"So far: "
-            for (( i = 0; i < ${#col_names[@]}; i++ )); do msg+="${col_names[i]} (${col_types[i]})"; (( i + 1 < ${#col_names[@]} )) && msg+=", "; done
+            # the columns added so far, 4 per line so the dialog does not get too wide
+            msg+=$'\n'"So far:"
+            for (( i = 0; i < ${#col_names[@]}; i++ )); do
+                if (( i % 4 == 0 )); then msg+=$'\n'"  "; else msg+=", "; fi
+                msg+="${col_names[i]} (${col_types[i]})"
+            done
         fi
 
         ok=0
@@ -561,7 +594,9 @@ gz_insert() {
     for (( i = 0; i < count; i++ )); do labels+=("$(gz_label "$i")"); done
 
     while true; do
-        gz_form "Insert Into '$selected_table'" "integer = whole number (e.g. 15, -3). string = text, no ':' and no space at the start or end. Empty field = NULL (not allowed in the primary key)." \
+        gz_form "Insert Into '$selected_table'" "integer = whole number (e.g. 15, -3)
+string = text, no ':' and no space at the start or end
+Empty field = NULL (not allowed in the primary key)" \
             "${labels[@]}" || { gz_info "Cancelled. Nothing was inserted."; return; }
         values=("${FORM_VALUES[@]}")
 
@@ -713,7 +748,8 @@ gz_update_records() {
         # new values (one form field per chosen column)
         labels=()
         for i in "${columns[@]}"; do labels+=("$(gz_label "$i")"); done
-        gz_form "New values for '$selected_table'" "Leave a field EMPTY to set that column to NULL (not allowed in the primary key)." \
+        gz_form "New values for '$selected_table'" "Leave a field EMPTY to set that column to NULL
+(not allowed in the primary key)." \
             "${labels[@]}" || continue
 
         NEWREC=()
@@ -823,7 +859,7 @@ Run another update on this table?" "Update more" "Done" || return
 gz_ask_new_name() {
     local i taken name=""
     while true; do
-        name=$(gz_entry "$1" "$2" "$name") || return 1
+        name=$(gz_entry "$1" "$2"$'\n\n'"$GZ_NAME_RULES" "$name") || return 1
         if ! gz_call validate_name "$name" "Column"; then gz_fail; continue; fi
         taken=0
         for (( i = 0; i < ${#col_names[@]}; i++ )); do
@@ -1024,7 +1060,7 @@ gz_alter_rename_table() {
     local new="" old="$selected_table" dir="$DB_ROOT/$current_db"
 
     while true; do
-        new=$(gz_entry "Rename Table" "New name for table '$old'." "$new") || return
+        new=$(gz_entry "Rename Table" "New name for table '$old'."$'\n\n'"$GZ_NAME_RULES" "$new") || return
         if ! gz_call validate_name "$new" "Table"; then gz_fail; continue; fi
         if [[ "$new" == "$old" ]]; then gz_error "The new name is the same as the old one."; continue; fi
         # a change of letter case only (students -> Students) is allowed

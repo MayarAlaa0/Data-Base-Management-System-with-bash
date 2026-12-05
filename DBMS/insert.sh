@@ -2,14 +2,20 @@
 # ==========================================================
 #  Insert Into Table  -  Database Menu option 4
 #  This file is loaded by main.sh with "source". It uses:
-#    DB_ROOT, current_db, DIGITS, validate_value, ensure_permission  (validation.sh)
-#    check_database, select_table, load_table_meta, selected_table,
+#    DB_ROOT, current_db, DIGITS, validate_value                     (validation.sh)
+#    check_database_writable, select_table, load_table_meta,
+#    load_valid_records, check_records, READONLY_MODE, selected_table,
 #    col_names, col_types, pk_index                                  (tables.sh)
 #    cm_ask_yes_no                                                   (common.sh)
 #
 #  Records are added at the end of <table>.data, values separated by ':'.
 #  An empty value = NULL (asked first, never allowed in the primary key).
 #  Any error prints a message and goes back to the Database Menu.
+#
+#  The .data file is read-only (444). The table is checked first, and just
+#  before writing it is checked again together with the new record. The file is
+#  made writable (u+w) only for the append and is set back to 444 right after,
+#  also when the write fails.
 # ==========================================================
 
 
@@ -36,25 +42,28 @@ report_pk_check() {
     esac
 }
 
+# $1 = path of the .data file. Returns 0 if the file is empty or its last record has a
+# line ending (without one, the new record would be glued to the last record).
+ins_file_is_complete() {
+    [[ ! -s "$1" || -z "$(tail -c 1 "$1")" ]]
+}
+
 insert_into_table() {
-    local meta data i count value line rc old_size
-    local -a values=()
+    local meta data_file i count value line rc old_size written
+    local -a values=() rows=() pk_values=() new_lines=()
 
     echo
     echo "=== Insert Into Table ==="
-    check_database || return
+    check_database_writable || return
     select_table || return
 
     meta="$DB_ROOT/$current_db/$selected_table.meta"
-    data="$DB_ROOT/$current_db/$selected_table.data"
+    data_file="$DB_ROOT/$current_db/$selected_table.data"
 
     # the table must be complete and healthy before anything is asked
     load_table_meta "$meta" || return
-    if [[ ! -f "$data" ]]; then
-        echo "Error: The data file of table '$selected_table' (.data) is missing."; return
-    fi
-    ensure_permission "$data" rw || return
-    if [[ -s "$data" && -n "$(tail -c 1 "$data")" ]]; then
+    load_valid_records || return
+    if ! ins_file_is_complete "$data_file"; then
         echo "Error: The data file of '$selected_table' is damaged (the last record has no line ending)."; return
     fi
 
@@ -102,7 +111,7 @@ insert_into_table() {
                 validate_value "$value" "${col_types[i]}" "${col_names[i]}" || continue
 
                 if (( i + 1 == pk_index )); then
-                    pk_exists "$data" "$pk_index" "$value"; rc=$?
+                    pk_exists "$data_file" "$pk_index" "$value"; rc=$?
                     report_pk_check "$rc" "$value" || continue
                 fi
                 break
@@ -115,25 +124,40 @@ insert_into_table() {
             echo "Error: Expected $count values but got ${#values[@]}. Nothing was inserted."; return
         fi
 
-        # check again: things may have changed while the user was typing
-        check_database || return
-        if [[ ! -f "$data" ]]; then
-            echo "Error: The data file of table '$selected_table' (.data) is missing. Nothing was inserted."; return
+        # check again: things may have changed while the user was typing.
+        # The table must still be healthy, and the table WITH the new record must be valid
+        # (this also finds a primary key that was added by someone else in the meantime).
+        check_database_writable || return
+        load_valid_records || { echo "Nothing was inserted."; return; }
+        if ! ins_file_is_complete "$data_file"; then
+            echo "Error: The data file of '$selected_table' is damaged (the last record has no line ending). Nothing was inserted."; return
         fi
-        ensure_permission "$data" rw || return
-        pk_exists "$data" "$pk_index" "${values[pk_index - 1]}"; rc=$?
-        report_pk_check "$rc" "${values[pk_index - 1]}" || { echo "Nothing was inserted."; return; }
-
-        # write the whole record in one step (values joined with ':')
         line=$(IFS=:; printf '%s' "${values[*]}")
-        old_size=$(stat -c %s -- "$data")
-        if printf '%s\n' "$line" >> "$data" 2>/dev/null; then
-            echo "Done: Record inserted into table '$selected_table'."
+        new_lines=("${rows[@]}" "$line")
+        check_records new_lines || { echo "Nothing was inserted."; return; }
+
+        # write the whole record in one step. The file is writable only for this append.
+        old_size=$(stat -c %s -- "$data_file")
+        if ! chmod u+w -- "$data_file" 2>/dev/null; then
+            echo "Error: Could not make '$selected_table' writable. Nothing was inserted."; return
+        fi
+        if printf '%s\n' "$line" >> "$data_file" 2>/dev/null; then
+            written=1
         else
             # the write failed: cut the file back to what it was
-            truncate -s "$old_size" -- "$data" 2>/dev/null
+            truncate -s "$old_size" -- "$data_file" 2>/dev/null
+            written=0
+        fi
+
+        # back to read-only, whether the write worked or not
+        if ! chmod "$READONLY_MODE" -- "$data_file" 2>/dev/null; then
+            echo "Warning: Could not set '$data_file' back to $READONLY_MODE. Check its permissions."
+        fi
+
+        if (( written == 0 )); then
             echo "Error: Failed to write to '$selected_table'. Nothing was inserted."; return
         fi
+        echo "Done: Record inserted into table '$selected_table'."
 
         cm_ask_yes_no "Add another record?" || return
     done
