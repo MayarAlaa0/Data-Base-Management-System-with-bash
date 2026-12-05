@@ -11,6 +11,16 @@
 #                   load_table_meta, and the table structure it fills:
 #                   selected_table, col_names, col_types, pk_index
 #  It only reads the .meta and .data files, it never changes them.
+<<<<<<< HEAD
+=======
+#  It works the same for tables with and without a primary key.
+#
+#   FROM    select_table           which table
+#   SELECT  choose_select_columns  which columns to show   -> columns
+#   WHERE   collect_where          optional conditions     -> wh_* arrays
+#   run     run_select_query       read .data, keep matching rows -> result_cells
+#   show    print_result_table     table + messages
+>>>>>>> e06becb (modified primary key to be optional and gui enhancing)
 # ==========================================================
 
 
@@ -457,7 +467,18 @@ run_select_query() {
     while IFS=: read -r -a rec || (( ${#rec[@]} )); do
         (( ++lineno ))
 
+<<<<<<< HEAD
         if ! record_is_valid; then
+=======
+        # an empty line is an error, except in a one-column table (there it is a NULL record,
+        # possible when the table has no primary key)
+        if [[ -z "$line" ]] && (( ${#col_names[@]} != 1 )); then
+            bad_reason="empty line"
+        elif record_is_valid; then
+            bad_reason=""
+        fi
+        if [[ -n "$bad_reason" ]]; then
+>>>>>>> e06becb (modified primary key to be optional and gui enhancing)
             (( ++bad_count ))
             (( bad_count <= 5 )) && bad_notes+=("line $lineno: $bad_reason")
             continue

@@ -8,6 +8,8 @@
 #
 #  A table is two files inside its database folder:
 #    <table>.meta   one line per column ->  name:type:primary_key(yes/no)
+#                   AT MOST ONE line has "yes". No "yes" at all = the table
+#                   has no primary key (has_pk=0, pk_index=0).
 #    <table>.data   the rows, one per line, values separated by ':'
 #                   (an empty value = NULL, never in the primary key)
 #  Insert is in insert.sh, List Tables / Drop Table in list_drop.sh and
@@ -100,7 +102,7 @@ create_table() {
     local table column i key content=""
     # These locals hide the structure of the last used table and let the common
     # functions (cm_choose_columns -> cm_show_structure) work on the table being built.
-    local selected_table="" pk_index=0
+    local selected_table="" pk_index=0 has_pk=0
     local -a col_names=() col_types=() columns=()
 
     echo
@@ -152,11 +154,18 @@ create_table() {
         cm_ask_yes_no "Add another column?" || break
     done
 
-    # primary key: exactly one of the columns created above (0 = cancel)
+    # primary key: OPTIONAL. y = choose one of the columns created above (0 = cancel)
+    #                         n = the table is created without a primary key
     echo
-    echo "Choose the primary key column."
-    cm_choose_columns one || { echo "Cancelled. Table '$table' was not created."; return; }
-    pk_index=$(( columns[0] + 1 ))
+    if cm_ask_yes_no "Do you want to define a Primary Key?"; then
+        echo "Choose the primary key column."
+        cm_choose_columns one || { echo "Cancelled. Table '$table' was not created."; return; }
+        pk_index=$(( columns[0] + 1 ))
+        has_pk=1
+    else
+        pk_index=0
+        has_pk=0
+    fi
 
     for (( i = 0; i < ${#col_names[@]}; i++ )); do
         if (( i + 1 == pk_index )); then key="yes"; else key="no"; fi
@@ -167,8 +176,23 @@ create_table() {
     check_database || return
     table_name_is_free "$table" || return
 
+<<<<<<< HEAD
     if save_table "$table" "$content"; then
         echo "Done: Table '$table' created."
+=======
+    if ! save_table "$table" "$content"; then
+        echo "Error: Failed to create table '$table'."
+        return
+    fi
+
+    # the new files are read-only, like every table file (if that fails, remove the table)
+    if chmod "$READONLY_MODE" -- "$DB_ROOT/$current_db/$table.meta" "$DB_ROOT/$current_db/$table.data" 2>/dev/null; then
+        if (( has_pk == 1 )); then
+            echo "Done: Table '$table' created with primary key '${col_names[pk_index - 1]}'."
+        else
+            echo "Done: Table '$table' created without a primary key."
+        fi
+>>>>>>> e06becb (modified primary key to be optional and gui enhancing)
     else
         echo "Error: Failed to create table '$table'."
     fi
@@ -180,7 +204,8 @@ create_table() {
 selected_table=""      # table chosen by select_table
 col_names=()           # filled by load_table_meta: column names, in order
 col_types=()           # filled by load_table_meta: "integer" or "string"
-pk_index=0             # filled by load_table_meta: primary key column number (from 1)
+pk_index=0             # filled by load_table_meta: primary key column number (from 1), 0 = no primary key
+has_pk=0               # filled by load_table_meta: 1 = the table has a primary key, 0 = it has none
 
 # Prints the names of the tables in the connected database, one per line.
 # A name counts if it has a .meta or a .data file, so a damaged table
@@ -207,15 +232,16 @@ select_table() {
 }
 
 # $1 = path of the .meta file
-# Fills col_names, col_types and pk_index.
+# Fills col_names, col_types, pk_index and has_pk.
 # Returns 1 (after printing an error) if the file is missing, unreadable or damaged.
 # A valid .meta has 1 to MAX_COLUMNS lines (name:type:key), valid and different
-# column names, type integer or string, key yes or no, and exactly one "yes".
+# column names, type integer or string, key yes or no, and ZERO or ONE "yes"
+# (no "yes" = a table without a primary key: has_pk=0, pk_index=0).
 # (A Windows line ending "\r" makes the key "yes\r", so such a file is damaged.)
 load_table_meta() {
     local meta="$1" line name type key colons lineno=0 pk_count=0
 
-    col_names=(); col_types=(); pk_index=0
+    col_names=(); col_types=(); pk_index=0; has_pk=0
 
     if [[ ! -f "$meta" ]]; then
         echo "Error: The structure file of table '$selected_table' (.meta) is missing."; return 1
@@ -253,15 +279,106 @@ load_table_meta() {
         echo "Error: The .meta file of '$selected_table' is empty."; return 1
     elif (( lineno > MAX_COLUMNS )); then
         echo "Error: The .meta file of '$selected_table' is damaged ($lineno columns, the maximum is $MAX_COLUMNS)."; return 1
-    elif (( pk_count == 0 )); then
-        echo "Error: The .meta file of '$selected_table' is damaged (no primary key column)."; return 1
     elif (( pk_count > 1 )); then
         echo "Error: The .meta file of '$selected_table' is damaged ($pk_count primary key columns, only 1 is allowed)."; return 1
     fi
+
+    has_pk=$pk_count        # 0 = no primary key (pk_index stays 0), 1 = pk_index is its column number
     return 0
 }
 
+<<<<<<< HEAD
 # ---------- Insert / List / Drop / Update / Select / Alter ----------
+=======
+
+# ---------- Integrity checks (used by every write operation) ----------
+
+# $1 = name of an array that holds record lines (one line of a .data file per element).
+# Checks every record against col_names, col_types and pk_index:
+#   - one value for every column
+#   - every value fits its datatype (an empty value = NULL is fine, except in the primary key)
+#   - the primary key is not empty and not repeated (only when the table has one)
+# Returns 1 (after an error message) at the first problem. It changes nothing.
+check_records() {
+    local -n lines="$1"
+    local n i key msg
+    local -a REC=()
+    local -A seen=()
+
+    for (( n = 0; n < ${#lines[@]}; n++ )); do
+        cm_split_record "${lines[n]}"
+
+        if (( ${#REC[@]} != ${#col_names[@]} )); then
+            echo "Error: Line $((n + 1)) of '$selected_table' has ${#REC[@]} value(s), but the table has ${#col_names[@]} column(s)."
+            return 1
+        fi
+
+        for (( i = 0; i < ${#col_names[@]}; i++ )); do
+            if [[ -z "${REC[i]}" ]]; then
+                if (( i + 1 == pk_index )); then
+                    echo "Error: Line $((n + 1)) of '$selected_table' has an empty primary key ('${col_names[i]}')."
+                    return 1
+                fi
+                continue                                  # NULL
+            fi
+            if ! validate_value "${REC[i]}" "${col_types[i]}" "${col_names[i]}" > /dev/null; then
+                msg=$(validate_value "${REC[i]}" "${col_types[i]}" "${col_names[i]}")
+                echo "Error: Line $((n + 1)) of '$selected_table' is invalid: ${msg#Error: }"
+                return 1
+            fi
+        done
+
+        if (( pk_index > 0 )); then
+            key="k${REC[pk_index - 1]}"
+            if [[ -n "${seen[$key]}" ]]; then
+                echo "Error: Line $((n + 1)) of '$selected_table' repeats the primary key '${REC[pk_index - 1]}' (already on line ${seen[$key]})."
+                return 1
+            fi
+            seen[$key]=$((n + 1))
+        fi
+    done
+    return 0
+}
+
+# Reads $data_file into "rows" and the primary keys into "pk_values", runs
+# check_records on what it read, and needs READ permission only (the table files
+# are read-only, 444). Used by every operation, the terminal ones and the GUI.
+# The structure (col_names, col_types, pk_index) must be loaded first.
+# pk_values stays empty when the table has no primary key.
+# Returns 1 (after an error message) if the file is missing, unreadable or corrupted.
+# A corrupted record is never skipped: the caller must stop and save nothing.
+load_valid_records() {
+    local line
+    local -a REC=()
+
+    rows=()
+    pk_values=()
+
+    if [[ ! -f "$data_file" || ! -r "$data_file" ]]; then
+        echo "Error: The data file of '$selected_table' is missing or unreadable."
+        return 1
+    fi
+
+    # "|| [[ -n $line ]]" also reads a last line without a line ending
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        rows+=("$line")
+    done < "$data_file"
+
+    if ! check_records rows; then
+        echo "       The table was not changed. Fix the file by hand first, then try again."
+        rows=()
+        return 1
+    fi
+
+    for line in "${rows[@]}"; do
+        cm_split_record "$line"
+        if (( pk_index > 0 )); then pk_values+=("${REC[pk_index - 1]}"); fi
+    done
+    return 0
+}
+
+# ---------- Insert / List / Drop / Update / Select / Alter / Delete ----------
+>>>>>>> e06becb (modified primary key to be optional and gui enhancing)
 # insert_into_table            -> insert.sh
 # list_tables, drop_table      -> list_drop.sh
 # update_rows                  -> update_rows.sh

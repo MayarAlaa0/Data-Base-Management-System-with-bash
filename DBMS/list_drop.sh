@@ -21,7 +21,7 @@
 # The locals keep the structure of the current table safe, and the file must
 # already be readable, so listing never changes a permission.
 meta_is_valid() {
-    local selected_table="" pk_index=0
+    local selected_table="" pk_index=0 has_pk=0
     local -a col_names=() col_types=()
 
     [[ -r "$1" ]] || return 1

@@ -1,16 +1,25 @@
 #!/bin/bash
 # ==========================================================
-#  Helpers shared by update_rows.sh and alter_table.sh
+#  Helpers shared by update_rows.sh, alter_table.sh, insert.sh and gui.sh
 #  Loaded by main.sh with "source" (add common.sh to the list in main.sh).
-#  Uses: DB_ROOT, current_db, DIGITS, selected_table, col_names, col_types, pk_index
+#  Uses: DB_ROOT, current_db, DIGITS, selected_table, col_names, col_types, pk_index,
+#        READONLY_MODE (tables.sh)
 #
 #  The functions share variables that the CALLER declares with "local"
 #  (in Bash a function can use the local variables of the function that called it):
-#    data_file   path of the .data file (set by the caller before cm_load_records)
-#    rows        every record line of the table        (filled by cm_load_records)
-#    pk_values   the primary key of every record       (filled by cm_load_records)
+#    data_file   path of the .data file (set by the caller before load_valid_records)
+#    rows        every record line of the table        (filled by load_valid_records, tables.sh)
+#    pk_values   the primary key of every record       (filled by load_valid_records, tables.sh)
 #    REC         the values of one record              (filled by cm_split_record)
 #    columns     chosen column positions, 0 = first   (filled by cm_choose_columns)
+#
+#  PERMISSIONS (one place for the shared rules):
+#    - LOADING a table (load_valid_records, tables.sh) needs READ permission only (files are 444).
+#    - REPLACING a file (Update / Delete: cm_save_rows below; Alter: at_save) is done with a
+#      temporary file + mv, which needs write+execute on the FOLDER only (check_database_writable,
+#      tables.sh). The data file itself is never chmod-ed.
+#    - APPENDING (Insert) is the only case that must open the .data file for writing:
+#      cm_append_line makes it u+w for the append and sets it back to READONLY_MODE.
 # ==========================================================
 
 
@@ -38,6 +47,33 @@ cm_ask_yes_no() {
 }
 
 
+# $1 = path of a .data file, $2 = the record line to add.
+# Adds ONE record at the end of a read-only (444) data file. The file is made
+# writable (u+w) only for the append and is set back to READONLY_MODE right
+# after, also when the write fails. A failed write is cut back to the old size.
+# Returns 0 if the record was written, 1 if not (nothing is left half written).
+# Prints a message only if the permissions could not be set back.
+cm_append_line() {
+    local file="$1" line="$2" old_size written=0
+
+    old_size=$(stat -c %s -- "$file" 2>/dev/null) || return 1
+    chmod u+w -- "$file" 2>/dev/null || return 1
+
+    if printf '%s\n' "$line" >> "$file" 2>/dev/null; then
+        written=1
+    else
+        truncate -s "$old_size" -- "$file" 2>/dev/null     # cut the file back to what it was
+    fi
+
+    # back to read-only, whether the write worked or not
+    if ! chmod "$READONLY_MODE" -- "$file" 2>/dev/null; then
+        echo "Warning: Could not set '$file' back to $READONLY_MODE. Check its permissions."
+    fi
+
+    (( written == 1 ))
+}
+
+
 # Prints the columns of the chosen table with their numbers.
 cm_show_structure() {
     local i mark
@@ -56,37 +92,47 @@ cm_show_structure() {
 }
 
 
-# Reads $data_file into "rows" and the primary keys into "pk_values".
-# Checks that the file can be used and that every line has one value for every
-# column (the table display and the column choice work by position).
-# Returns 1 (after an error message) if the file cannot be used.
-cm_load_records() {
-    local line n=0
+# $1 = name of an array with the record lines to save, $2 = a short tag for the temporary
+# file name (upd / del). Used by Update and Delete (and the GUI).
+# Replaces the .data file with those lines in ONE step: the lines are checked first, written
+# to a temporary file, made read-only (READONLY_MODE), then mv replaces the .data file.
+# That needs write+execute on the FOLDER only (check_database_writable): the .data file
+# itself is never opened for writing or chmod-ed. An empty array gives an empty file.
+# If anything fails, the temporary file is removed and the original is untouched.
+# Needs: data_file, selected_table (set by the caller), check_records (tables.sh).
+cm_save_rows() {
+    local -n cm_rows="$1"
+    local temp_file="$DB_ROOT/$current_db/.$selected_table.data.$2.tmp"
+    local ok=1
 
-    rows=()
-    pk_values=()
+    check_database_writable || return 1
 
-    if [[ ! -f "$data_file" || ! -r "$data_file" || ! -w "$data_file" ]]; then
-        echo "Error: The data file of '$selected_table' is missing, unreadable or read-only."
+    # the new data must be valid (types, primary key empty / repeated) before it is written
+    if ! check_records "$1"; then
+        echo "Error: The new data is not valid. The original data was not changed."
         return 1
     fi
 
-    # "|| [[ -n $line ]]" also reads a last line without a line ending
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        n=$((n + 1))
-        cm_split_record "$line"
+    rm -f -- "$temp_file" 2>/dev/null                  # a leftover of an earlier failure
 
-        if (( ${#REC[@]} != ${#col_names[@]} )); then
-            echo "Error: Line $n of '$selected_table' has ${#REC[@]} value(s), but the table has ${#col_names[@]} column(s)."
-            echo "       Line $n is: $line"
-            echo "       Fix that line (values separated by ':', an empty value means NULL) and try again."
-            return 1
-        fi
+    if (( ${#cm_rows[@]} > 0 )); then
+        printf '%s\n' "${cm_rows[@]}" > "$temp_file" 2>/dev/null || ok=0
+    else
+        : > "$temp_file" 2>/dev/null || ok=0           # no record is left: an empty file
+    fi
 
-        rows+=("$line")
-        if (( pk_index > 0 )); then pk_values+=("${REC[pk_index - 1]}"); fi
-    done < "$data_file"
+    if (( ok == 1 )) && ! chmod "$READONLY_MODE" -- "$temp_file" 2>/dev/null; then
+        ok=0
+    fi
+    if (( ok == 1 )) && ! mv -- "$temp_file" "$data_file" 2>/dev/null; then
+        ok=0
+    fi
 
+    if (( ok == 0 )); then
+        rm -f -- "$temp_file" 2>/dev/null
+        echo "Error: Failed to save the data file of '$selected_table'. The original data was not changed."
+        return 1
+    fi
     return 0
 }
 
