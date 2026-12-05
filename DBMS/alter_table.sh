@@ -5,7 +5,7 @@
 #        validate_name, validate_value, read_menu_choice, ensure_permission  (validation.sh)
 #        check_database_writable, select_table, load_table_meta, table_name_is_free,
 #        load_valid_records, check_records,
-#        selected_table, col_names, col_types, pk_index                      (tables.sh)
+#        selected_table, col_names, col_types, pk_index, has_pk              (tables.sh)
 #        cm_split_record, cm_ask_yes_no, cm_show_structure,
 #        cm_choose_columns                                                   (common.sh)
 #
@@ -14,11 +14,14 @@
 #    2) Drop Column           (not the primary key)
 #    3) Rename Column
 #    4) Change Column Datatype  (integer <-> string, existing data is checked first)
-#    5) Change Primary Key    (the new column must have no NULL and no duplicates)
+#    5) Change Primary Key    (also gives a key to a table that has none;
+#                              the new column must have no NULL and no duplicates)
 #    6) Rename Table
 #
+#  The primary key is optional: a table without one (has_pk=0, pk_index=0) can be
+#  altered like any other. n_pk = 0 means "the new structure has no primary key".
 #  A table whose .meta file is empty (no columns yet) can be altered too:
-#  Add Column makes its first column, and that column becomes the primary key.
+#  Add Column makes its first column (it is not a primary key; use option 5 for that).
 #
 #  Safety:
 #    - The table (.meta and .data) is checked every time the menu is shown and
@@ -66,6 +69,7 @@ at_ask_new_name() {
 
 
 # Prints the text of the new .meta file (from n_names, n_types and n_pk).
+# n_pk = 0 -> every column gets "no" (a table without a primary key).
 at_meta_text() {
     local i key
     for (( i = 0; i < ${#n_names[@]}; i++ )); do
@@ -89,7 +93,7 @@ at_rows_text() {
 # The locals hide the structure of the table in use, so nothing of it is changed.
 at_check_new() {
     local -a col_names=() col_types=()
-    local pk_index=0
+    local pk_index=0 has_pk=0
 
     load_table_meta "$1" || return 1
     check_records "$2"
@@ -219,11 +223,11 @@ at_add_column() {
     done
 
     if (( count == 0 )); then
-        n_pk=1                                # a table needs exactly one primary key
-    elif (( p <= pk_index )); then
+        n_pk=0                                # the primary key is optional: none (see Change Primary Key)
+    elif (( pk_index > 0 && p <= pk_index )); then
         n_pk=$((pk_index + 1))                # the key moved one place to the right
     else
-        n_pk=$pk_index
+        n_pk=$pk_index                        # 0 stays 0 (no primary key)
     fi
 
     # old records get NULL (empty) in the new column
@@ -244,7 +248,7 @@ at_add_column() {
 
     echo
     if (( count == 0 )); then
-        echo "Add column '$at_new_name' ($type) as the first column of the table. It will be the primary key."
+        echo "Add column '$at_new_name' ($type) as the first column of the table."
     else
         echo "Add column '$at_new_name' ($type) at position $p. ${#rows[@]} existing record(s) will get NULL."
     fi
@@ -288,7 +292,7 @@ at_drop_column() {
     done
 
     n_pk=$pk_index
-    if (( idx + 1 < pk_index )); then
+    if (( pk_index > 0 && idx + 1 < pk_index )); then
         n_pk=$((pk_index - 1))                # the key moved one place to the left
     fi
 
@@ -393,14 +397,19 @@ at_change_type() {
 
 
 # ---------- 5) Change Primary Key ----------
+# Also used to give a primary key to a table that has none (has_pk=0).
 at_change_pk() {
-    local idx name r j v
+    local idx name r j v q
     local -a values n_names n_types
     local n_pk
 
     echo
     echo "--- Change Primary Key ---"
-    echo "Current primary key: ${col_names[pk_index - 1]}"
+    if (( has_pk )); then
+        echo "Current primary key: ${col_names[pk_index - 1]}"
+    else
+        echo "This table has no primary key. The column you choose will become the primary key."
+    fi
     cm_choose_columns one || return
     idx="${columns[0]}"
     name="${col_names[idx]}"
@@ -434,7 +443,12 @@ at_change_pk() {
     n_types=("${col_types[@]}")
     n_pk=$((idx + 1))
 
-    cm_ask_yes_no "Make '$name' the primary key (instead of '${col_names[pk_index - 1]}')?" || { echo "Cancelled. Nothing was changed."; return; }
+    if (( has_pk )); then
+        q="Make '$name' the primary key (instead of '${col_names[pk_index - 1]}')?"
+    else
+        q="Make '$name' the primary key?"
+    fi
+    cm_ask_yes_no "$q" || { echo "Cancelled. Nothing was changed."; return; }
 
     at_save 0 && echo "Done: '$name' is now the primary key of '$selected_table'."
 }
@@ -506,7 +520,7 @@ alter_table() {
         # A .meta with no text at all is a table with no columns yet: it is allowed
         # (Add Column can give it its first column).
         if [[ -f "$meta" ]] && ! grep -q '[^[:space:]]' "$meta"; then
-            col_names=(); col_types=(); pk_index=0
+            col_names=(); col_types=(); pk_index=0; has_pk=0
         else
             load_table_meta "$meta" || return
         fi

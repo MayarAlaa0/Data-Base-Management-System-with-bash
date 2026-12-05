@@ -6,16 +6,16 @@
 #    check_database_writable, select_table, load_table_meta,
 #    load_valid_records, check_records, READONLY_MODE, selected_table,
 #    col_names, col_types, pk_index                                  (tables.sh)
-#    cm_ask_yes_no                                                   (common.sh)
+#    cm_ask_yes_no, cm_append_line                                   (common.sh)
 #
 #  Records are added at the end of <table>.data, values separated by ':'.
 #  An empty value = NULL (asked first, never allowed in the primary key).
 #  Any error prints a message and goes back to the Database Menu.
 #
 #  The .data file is read-only (444). The table is checked first, and just
-#  before writing it is checked again together with the new record. The file is
-#  made writable (u+w) only for the append and is set back to 444 right after,
-#  also when the write fails.
+#  before writing it is checked again together with the new record. cm_append_line
+#  (common.sh) makes the file writable (u+w) only for the append and sets it back
+#  to 444 right after, also when the write fails.
 # ==========================================================
 
 
@@ -49,7 +49,7 @@ ins_file_is_complete() {
 }
 
 insert_into_table() {
-    local meta data_file i count value line rc old_size written
+    local meta data_file i count value line rc
     local -a values=() rows=() pk_values=() new_lines=()
 
     echo
@@ -136,25 +136,8 @@ insert_into_table() {
         new_lines=("${rows[@]}" "$line")
         check_records new_lines || { echo "Nothing was inserted."; return; }
 
-        # write the whole record in one step. The file is writable only for this append.
-        old_size=$(stat -c %s -- "$data_file")
-        if ! chmod u+w -- "$data_file" 2>/dev/null; then
-            echo "Error: Could not make '$selected_table' writable. Nothing was inserted."; return
-        fi
-        if printf '%s\n' "$line" >> "$data_file" 2>/dev/null; then
-            written=1
-        else
-            # the write failed: cut the file back to what it was
-            truncate -s "$old_size" -- "$data_file" 2>/dev/null
-            written=0
-        fi
-
-        # back to read-only, whether the write worked or not
-        if ! chmod "$READONLY_MODE" -- "$data_file" 2>/dev/null; then
-            echo "Warning: Could not set '$data_file' back to $READONLY_MODE. Check its permissions."
-        fi
-
-        if (( written == 0 )); then
+        # write the whole record in one step (common.sh: writable only for this append)
+        if ! cm_append_line "$data_file" "$line"; then
             echo "Error: Failed to write to '$selected_table'. Nothing was inserted."; return
         fi
         echo "Done: Record inserted into table '$selected_table'."

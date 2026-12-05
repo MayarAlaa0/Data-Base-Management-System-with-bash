@@ -11,6 +11,7 @@
 #    tables.sh      check_database, select_table, load_table_meta,
 #                   selected_table, col_names, col_types, pk_index
 #  It only reads the .meta and .data files, it never changes them.
+#  It works the same for tables with and without a primary key.
 #
 #   FROM    select_table           which table
 #   SELECT  choose_select_columns  which columns to show   -> columns
@@ -97,7 +98,9 @@ run_select_query() {
         (( ++lineno ))
         cm_split_record "$line"
 
-        if [[ -z "$line" ]]; then
+        # an empty line is an error, except in a one-column table (there it is a NULL record,
+        # possible when the table has no primary key)
+        if [[ -z "$line" ]] && (( ${#col_names[@]} != 1 )); then
             bad_reason="empty line"
         elif record_is_valid; then
             bad_reason=""

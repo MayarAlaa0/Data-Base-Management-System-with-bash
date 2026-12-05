@@ -50,8 +50,61 @@ if [[ ! -d "$DB_ROOT" ]]; then
 fi
 
 GZ_TMP="$(mktemp)" || exit 1
-trap 'rm -f "$GZ_TMP"' EXIT
+GZ_THEME_DIR=""
+trap 'rm -f "$GZ_TMP"; [[ -n "$GZ_THEME_DIR" ]] && rm -rf -- "$GZ_THEME_DIR"' EXIT
 trap 'exit 0' INT TERM
+
+# ---------- Background picture of the menus ----------
+# zenity has no option for a background, but GTK reads a style file (gtk.css)
+# from $XDG_CONFIG_HOME. We make a private config folder with a gtk.css that
+# puts menu_bg.png in the top-right corner, and give it ONLY to the menu
+# windows (see gz_menu). Other apps and the other dialogs are not touched.
+# No menu_bg.png next to gui.sh = menus without a picture, nothing else changes.
+if [[ -r "$SCRIPT_DIR/menu_bg.png" ]] && GZ_THEME_DIR="$(mktemp -d)"; then
+    mkdir -p "$GZ_THEME_DIR/gtk-4.0" "$GZ_THEME_DIR/gtk-3.0"
+    cp -- "$SCRIPT_DIR/menu_bg.png" "$GZ_THEME_DIR/menu_bg.png"
+    for v in gtk-4.0 gtk-3.0; do
+        cat > "$GZ_THEME_DIR/$v/gtk.css" <<'CSS'
+/* the whole window is white; menu_bg.png is the logo in the top-left corner
+   (the space from the edges is part of the picture) */
+window, window.background, dialog {
+    background-color: #ffffff;
+    background-image: url("../menu_bg.png");
+    background-repeat: no-repeat;
+    background-position: left top;
+}
+/* the parts on top of the window: no colour of their own, so they show the white */
+headerbar, .titlebar, .dialog-action-area, .dialog-action-box, actionbar, box, scrolledwindow, frame {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+}
+headerbar, .titlebar { border: none; }
+/* the list itself stays plain white */
+treeview, columnview, listview, .view {
+    background-color: #ffffff;
+}
+CSS
+    done
+    # keep the user's desktop settings (dark mode, fonts ...) in these windows
+    [[ -d "$HOME/.config/dconf" ]] && ln -s "$HOME/.config/dconf" "$GZ_THEME_DIR/dconf"
+    [[ -d "$HOME/.config/fontconfig" ]] && ln -s "$HOME/.config/fontconfig" "$GZ_THEME_DIR/fontconfig"
+else
+    echo "Note: menu_bg.png was not found next to gui.sh, so the menus have no logo and no white background." >&2
+fi
+
+# zenity 4 renamed --icon-name to --icon (and warns about the old name);
+# zenity 3 only knows --icon-name. Pick the right one once.
+GZ_ZENITY_MAJOR=$(command zenity --version 2>/dev/null | cut -d. -f1)
+if [[ "$GZ_ZENITY_MAJOR" =~ ^[0-9]+$ ]] && (( GZ_ZENITY_MAJOR >= 4 )); then
+    GZ_ICON_OPT="--icon"
+else
+    GZ_ICON_OPT="--icon-name"
+fi
+
+# Every zenity call goes through here: GTK/GLib print harmless warnings on
+# stderr (e.g. "Error while getting flags for FD") that only mess up the terminal.
+zenity() { command zenity "$@" 2>/dev/null; }
 
 GZ_TITLE="Bash DBMS"
 GZ_SEP=$'\x1e'          # separator of the values of a zenity form (never typed by a user)
@@ -86,13 +139,13 @@ gz_head() {
     fi
 }
 
-gz_info()  { zenity --info    --title="$GZ_TITLE" --width=440 --icon-name=dialog-information --text="$(gz_esc "$1")"; }
+gz_info()  { zenity --info    --title="$GZ_TITLE" --width=440 "$GZ_ICON_OPT"=dialog-information --text="$(gz_esc "$1")"; }
 gz_error() { zenity --error   --title="$GZ_TITLE - Error" --width=440 --text="$(gz_esc "$1")"; }
 gz_warn()  { zenity --warning --title="$GZ_TITLE - Warning" --width=440 --text="$(gz_esc "$1")"; }
 
 # $1 = question, $2 = OK label, $3 = Cancel label, $4 = icon (optional). Returns 0 for OK.
 gz_confirm() {
-    zenity --question --title="$GZ_TITLE" --width=460 --icon-name="${4:-dialog-question}" \
+    zenity --question --title="$GZ_TITLE" --width=460 "$GZ_ICON_OPT"="${4:-dialog-question}" \
            --ok-label="${2:-Yes}" --cancel-label="${3:-No}" --text="$(gz_esc "$1")"
 }
 
@@ -121,15 +174,18 @@ gz_fail() {
 
 # $1 = title, $2 = sub text, then groups of 3: id label description
 # Prints the id of the chosen row. Cancel button text: $GZ_CANCEL (default "Back").
+# GZ_BG=1 shows the background picture (only the main and database menus use it).
 gz_menu() {
-    local title="$1" sub="$2" out
+    local title="$1" sub="$2" out cfg="${XDG_CONFIG_HOME:-$HOME/.config}" pad="" height=470
     shift 2
     local -a rows=()
     while (( $# >= 3 )); do rows+=("$1" "$2" "$3"); shift 3; done
+    # with the logo: an empty line above the heading leaves room for the picture
+    if [[ "$GZ_BG" == "1" && -n "$GZ_THEME_DIR" ]]; then cfg="$GZ_THEME_DIR"; pad=$'\n'; height=510; fi
 
     while true; do
-        out=$(zenity --list --title="$GZ_TITLE" --width=680 --height=470 \
-              --text="$(gz_head "$title" "$sub")" \
+        out=$(XDG_CONFIG_HOME="$cfg" zenity --list --title="$GZ_TITLE" --width=680 --height="$height" \
+              --text="$pad$(gz_head "$title" "$sub")" \
               --column=ID --column=Action --column=Description \
               --hide-column=1 --print-column=1 \
               --ok-label="Select" --cancel-label="${GZ_CANCEL:-Back}" \
@@ -158,7 +214,7 @@ gz_form() {
         psub="$sub"
         if (( pages > 1 )); then psub+=$'\n'"Page $(( s / GZ_FORM_PAGE + 1 )) of $pages"; fi
 
-        out=$(zenity --forms --title="$GZ_TITLE" --width=520 --text="$(gz_head "$title" "$psub")" \
+        out=$(zenity --forms --title="$GZ_TITLE" --text="$(gz_head "$title" "$psub")" \
               --separator="$GZ_SEP" --ok-label="OK" --cancel-label="Cancel" "${args[@]}") || return 1
 
         # the extra separator keeps an empty last value (NULL), like cm_split_record
@@ -205,7 +261,7 @@ gz_pick_database() {
 # $1 = title, $2 = sub text, $3 = "valid" (only healthy tables, like Drop/Update)
 #      or "all" (damaged ones too, they are reported when chosen)
 gz_pick_table() {
-    local n sel st cols recs dir="$DB_ROOT/$current_db"
+    local n sel cols recs dir="$DB_ROOT/$current_db"
     local -a rows=()
 
     if [[ "$3" == "valid" ]]; then
@@ -217,20 +273,21 @@ gz_pick_table() {
         gz_info "No tables found in '$current_db'. Create one first."; return 1
     fi
 
+    # a damaged table shows "-" (it is reported with a clear error when chosen)
     for n in "${ORDERED_NAMES[@]}"; do
         if [[ -f "$dir/$n.meta" && -f "$dir/$n.data" ]] && meta_is_valid "$dir/$n.meta"; then
-            cols=$(grep -c '' "$dir/$n.meta"); recs=$(grep -c '' "$dir/$n.data"); st="OK"
+            cols=$(grep -c '' "$dir/$n.meta"); recs=$(grep -c '' "$dir/$n.data")
         elif [[ -f "$dir/$n.meta" && -f "$dir/$n.data" ]] && ! grep -q '[^[:space:]]' "$dir/$n.meta"; then
-            cols=0; recs=$(grep -c '' "$dir/$n.data"); st="No columns yet"
+            cols=0; recs=$(grep -c '' "$dir/$n.data")
         else
-            cols="-"; recs="-"; st="Damaged or incomplete"
+            cols="-"; recs="-"
         fi
-        rows+=("$n" "$cols" "$recs" "$st")
+        rows+=("$n" "$cols" "$recs")
     done
 
     while true; do
-        sel=$(zenity --list --title="$GZ_TITLE" --width=640 --height=440 \
-              --text="$(gz_head "$1" "$2")" --column="Table" --column="Columns" --column="Records" --column="Status" \
+        sel=$(zenity --list --title="$GZ_TITLE" --width=560 --height=440 \
+              --text="$(gz_head "$1" "$2")" --column="Table" --column="Columns" --column="Records" \
               --print-column=1 --ok-label="Select" --cancel-label="Back" "${rows[@]}") || return 1
         if [[ -n "$sel" ]]; then picked="$sel"; selected_table="$sel"; return 0; fi
     done
@@ -404,8 +461,15 @@ gz_create_database() {
     fi
 }
 
+# zenity --list always has 2 buttons, so the OK one does something useful:
+# Connect opens the chosen database, Back returns to the main menu.
 gz_list_databases() {
-    gz_pick_database "Databases" "All databases. Press Close when done." "Close" "Close" > /dev/null
+    gz_pick_database "Databases" "Choose a database and press Connect, or press Back." "Connect" "Back" || return
+    gz_call ensure_permission "$DB_ROOT/$picked" rwx || { gz_fail; return; }
+
+    current_db="$picked"
+    gz_database_menu
+    current_db=""
 }
 
 gz_drop_database() {
@@ -472,7 +536,7 @@ gz_create_table() {
 
         ok=0
         while (( ok == 0 )); do
-            out=$(zenity --forms --title="$GZ_TITLE" --width=520 --text="$(gz_head "Add Column" "$msg")" \
+            out=$(zenity --forms --title="$GZ_TITLE" --text="$(gz_head "Add Column" "$msg")" \
                   --separator="$GZ_SEP" --add-entry="Column name" --add-combo="Datatype" \
                   --combo-values="integer|string" --ok-label="Add" --cancel-label="Cancel") || {
                 gz_info "Cancelled. Table '$table' was not created."; return; }
@@ -1112,8 +1176,8 @@ gz_alter() {
 
         sel=$(gz_menu "Alter Table: $selected_table" "$(gz_structure_text)" \
               add    "➕  Add Column"            "At any position, old records get NULL" \
-              drop   "🗑  Drop Column"           "Not the primary key" \
-              rename "✏  Rename Column"          "Give a column a new name" \
+              drop   "🗑️  Drop Column"           "Not the primary key" \
+              rename "✏️  Rename Column"          "Give a column a new name" \
               type   "🔁  Change Column Datatype" "integer <-> string (data is checked first)" \
               pk     "🔑  Change Primary Key"     "The new column needs no NULL and no duplicates" \
               table  "📄  Rename Table"           "Give the table a new name") || return
@@ -1145,15 +1209,15 @@ gz_database_menu() {
     fi
 
     while true; do
-        sel=$(GZ_CANCEL="Disconnect" gz_menu "Database: $current_db" "Choose an operation" \
+        sel=$(GZ_BG=1 GZ_CANCEL="Disconnect" gz_menu "Database: $current_db" "Choose an operation" \
               create "➕  Create Table"      "Define columns, datatypes and a primary key" \
               list   "📋  List Tables"       "Show the tables of this database" \
-              drop   "🗑  Drop Table"        "Delete a table and its data" \
+              drop   "🗑️  Drop Table"        "Delete a table and its data" \
               insert "📥  Insert Into Table" "Add records with a form" \
               select "🔍  Select From Table" "Choose columns, filter with WHERE" \
-              delete "✂  Delete From Table"  "All records or the ones that match" \
-              update "✏  Update Table"       "Change values of matching records" \
-              alter  "🛠  Alter Table"        "Columns, primary key, table name") || break
+              delete "✂️  Delete From Table"  "All records or the ones that match" \
+              update "✏️  Update Table"       "Change values of matching records" \
+              alter  "🛠️  Alter Table"        "Columns, primary key, table name") || break
 
         case "$sel" in
             create) gz_create_table ;;
@@ -1176,11 +1240,11 @@ gz_database_menu() {
 gz_main_menu() {
     local sel
     while true; do
-        sel=$(GZ_CANCEL="Exit" gz_menu "Bash DBMS" "Main menu" \
+        sel=$(GZ_BG=1 GZ_CANCEL="Exit" gz_menu "Bash DBMS" "Main menu" \
               create  "➕  Create Database"    "Make a new database" \
               list    "📋  List Databases"     "Show all databases" \
               connect "🔌  Connect To Database" "Open a database and work with its tables" \
-              drop    "🗑  Drop Database"      "Delete a database and all its tables") || break
+              drop    "🗑️  Drop Database"      "Delete a database and all its tables") || break
 
         case "$sel" in
             create)  gz_create_database ;;
