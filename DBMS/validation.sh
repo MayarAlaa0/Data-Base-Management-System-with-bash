@@ -85,11 +85,10 @@ validate_name() {
     elif [[ ! "${name:0:1}" =~ ^[$LETTERS]$ ]]; then
         echo "Error: $kind name cannot start with '${name:0:1}'. Start with a letter."; return 1
     fi
-
     # allowed characters: English letters, numbers, '_' (list every bad character found)
     if [[ "$name" == *[!${LETTERS}${DIGITS}_]* ]]; then
         bad=$(echo "$name" | grep -o "[^${LETTERS}${DIGITS}_]" | sort -u | sed "s/.*/'&'/" | tr '\n' ' ')
-        echo "Error: Invalid character(s): ${bad% }. Only English letters, numbers and '_' are allowed."; return 1
+        echo "Error: Invalid character(s): ${bad% }. Only letters, numbers and '_' are allowed."; return 1
     fi
 
     # reserved MySQL keyword (any letter case)
