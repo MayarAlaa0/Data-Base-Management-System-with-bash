@@ -2,8 +2,7 @@
 # ==========================================================
 #  Helpers shared by update_rows.sh, alter_table.sh, insert.sh and gui.sh
 #  Loaded by main.sh with "source" (add common.sh to the list in main.sh).
-#  Uses: DB_ROOT, current_db, DIGITS, selected_table, col_names, col_types, pk_index,
-#        READONLY_MODE (tables.sh)
+#  Uses: DB_ROOT, current_db, DIGITS, selected_table, col_names, col_types, pk_index (tables.sh)
 #
 #  The functions share variables that the CALLER declares with "local"
 #  (in Bash a function can use the local variables of the function that called it):
@@ -13,13 +12,10 @@
 #    REC         the values of one record              (filled by cm_split_record)
 #    columns     chosen column positions, 0 = first   (filled by cm_choose_columns)
 #
-#  PERMISSIONS (one place for the shared rules):
-#    - LOADING a table (load_valid_records, tables.sh) needs READ permission only (files are 444).
+#  FILE WRITES (the program never changes file permissions):
 #    - REPLACING a file (Update / Delete: cm_save_rows below; Alter: at_save) is done with a
-#      temporary file + mv, which needs write+execute on the FOLDER only (check_database_writable,
-#      tables.sh). The data file itself is never chmod-ed.
-#    - APPENDING (Insert) is the only case that must open the .data file for writing:
-#      cm_append_line makes it u+w for the append and sets it back to READONLY_MODE.
+#      temporary file + mv. The temporary file gets the normal permissions of the current user.
+#    - APPENDING (Insert) uses cm_append_line below.
 # ==========================================================
 
 
@@ -48,29 +44,20 @@ cm_ask_yes_no() {
 
 
 # $1 = path of a .data file, $2 = the record line to add.
-# Adds ONE record at the end of a read-only (444) data file. The file is made
-# writable (u+w) only for the append and is set back to READONLY_MODE right
-# after, also when the write fails. A failed write is cut back to the old size.
-# Returns 0 if the record was written, 1 if not (nothing is left half written).
-# Prints a message only if the permissions could not be set back.
+# Adds ONE record at the end of the data file. A failed write is cut back to
+# the old size, so nothing is left half written.
+# Returns 0 if the record was written, 1 if not.
 cm_append_line() {
-    local file="$1" line="$2" old_size written=0
+    local file="$1" line="$2" old_size
 
     old_size=$(stat -c %s -- "$file" 2>/dev/null) || return 1
-    chmod u+w -- "$file" 2>/dev/null || return 1
 
     if printf '%s\n' "$line" >> "$file" 2>/dev/null; then
-        written=1
-    else
-        truncate -s "$old_size" -- "$file" 2>/dev/null     # cut the file back to what it was
+        return 0
     fi
 
-    # back to read-only, whether the write worked or not
-    if ! chmod "$READONLY_MODE" -- "$file" 2>/dev/null; then
-        echo "Warning: Could not set '$file' back to $READONLY_MODE. Check its permissions."
-    fi
-
-    (( written == 1 ))
+    truncate -s "$old_size" -- "$file" 2>/dev/null         # cut the file back to what it was
+    return 1
 }
 
 
@@ -95,9 +82,7 @@ cm_show_structure() {
 # $1 = name of an array with the record lines to save, $2 = a short tag for the temporary
 # file name (upd / del). Used by Update and Delete (and the GUI).
 # Replaces the .data file with those lines in ONE step: the lines are checked first, written
-# to a temporary file, made read-only (READONLY_MODE), then mv replaces the .data file.
-# That needs write+execute on the FOLDER only (check_database_writable): the .data file
-# itself is never opened for writing or chmod-ed. An empty array gives an empty file.
+# to a temporary file, then mv replaces the .data file. An empty array gives an empty file.
 # If anything fails, the temporary file is removed and the original is untouched.
 # Needs: data_file, selected_table (set by the caller), check_records (tables.sh).
 cm_save_rows() {
@@ -105,7 +90,7 @@ cm_save_rows() {
     local temp_file="$DB_ROOT/$current_db/.$selected_table.data.$2.tmp"
     local ok=1
 
-    check_database_writable || return 1
+    check_database || return 1
 
     # the new data must be valid (types, primary key empty / repeated) before it is written
     if ! check_records "$1"; then
@@ -121,9 +106,6 @@ cm_save_rows() {
         : > "$temp_file" 2>/dev/null || ok=0           # no record is left: an empty file
     fi
 
-    if (( ok == 1 )) && ! chmod "$READONLY_MODE" -- "$temp_file" 2>/dev/null; then
-        ok=0
-    fi
     if (( ok == 1 )) && ! mv -- "$temp_file" "$data_file" 2>/dev/null; then
         ok=0
     fi

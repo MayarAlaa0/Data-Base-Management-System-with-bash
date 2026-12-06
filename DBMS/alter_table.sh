@@ -1,9 +1,9 @@
 #!/bin/bash
 # ==========================================================
 #  Alter Table  -  Database Menu option 8   (loaded by main.sh with "source")
-#  Uses: DB_ROOT, current_db, MAX_COLUMNS, READONLY_MODE
-#        validate_name, validate_value, read_menu_choice, ensure_permission  (validation.sh)
-#        check_database_writable, select_table, load_table_meta, table_name_is_free,
+#  Uses: DB_ROOT, current_db, MAX_COLUMNS
+#        validate_name, validate_value, read_menu_choice                     (validation.sh)
+#        check_database, select_table, load_table_meta, table_name_is_free,
 #        load_valid_records, check_records,
 #        selected_table, col_names, col_types, pk_index, has_pk              (tables.sh)
 #        cm_split_record, cm_ask_yes_no, cm_show_structure,
@@ -29,8 +29,6 @@
 #    - Every change is built in memory first, then written to temporary files.
 #    - The new .meta and .data are checked (the .meta must load, every record must
 #      fit it) BEFORE anything is replaced.
-#    - The new files are made read-only (444) before they replace the old ones, so the
-#      table files are never writable. Only the FOLDER needs write permission.
 #    - A backup of each file that will be replaced is made first. If the second move
 #      fails, the first file is put back, so .data and .meta never end up half updated.
 #
@@ -104,7 +102,7 @@ at_check_new() {
 # Step 1: the files on disk must still be healthy.
 # Step 2: write the new content to temporary files (the originals are not touched).
 # Step 3: check the new content (a valid .meta, and every record fits it).
-# Step 4: make the new files read-only and make a backup of the files to replace.
+# Step 4: make a backup of the files to replace.
 # Step 5: move the new files over the originals; if one move fails, go back.
 # Returns 0 on success, 1 on failure (after an error message).
 at_save() {
@@ -118,7 +116,7 @@ at_save() {
     local bak_data="$dir/.$selected_table.data.bak"
     local -a rows pk_values            # hide the records of the caller: the check below fills them
 
-    check_database_writable || return 1
+    check_database || return 1
 
     # 1) the table on disk must still be healthy (it may have been edited while the user was typing).
     #    A change of the .meta alone is checked against these records.
@@ -139,13 +137,11 @@ at_save() {
         return 1
     fi
 
-    # 4) the new files are read-only; a backup is made of each file that will be replaced
+    # 4) a backup is made of each file that will be replaced
     if (( ok == 1 )); then
-        chmod "$READONLY_MODE" -- "$tmp_meta" 2>/dev/null || ok=0
         cp -p -- "$meta" "$bak_meta" 2>/dev/null || ok=0
     fi
     if (( ok == 1 && with_data == 1 )); then
-        chmod "$READONLY_MODE" -- "$tmp_data" 2>/dev/null || ok=0
         cp -p -- "$data" "$bak_data" 2>/dev/null || ok=0
     fi
     if (( ok == 0 )); then
@@ -167,7 +163,7 @@ at_save() {
         return 0
     fi
 
-    # a move failed: put the originals back (the backups keep the old permissions)
+    # a move failed: put the originals back
     if [[ -f "$bak_data" ]]; then mv -f -- "$bak_data" "$data" 2>/dev/null || restored=0; fi
     if [[ -f "$bak_meta" ]]; then mv -f -- "$bak_meta" "$meta" 2>/dev/null || restored=0; fi
     rm -f -- "$tmp_meta" "$tmp_data" 2>/dev/null
@@ -477,8 +473,8 @@ at_rename_table() {
 
     cm_ask_yes_no "Rename table '$old' to '$new'?" || { echo "Cancelled. Nothing was changed."; return; }
 
-    # the table must still be healthy (the files keep their permissions: only the folder changes)
-    check_database_writable || return
+    # the table must still be healthy
+    check_database || return
     load_valid_records || return
 
     if ! mv -- "$dir/$old.data" "$dir/$new.data" 2>/dev/null; then
@@ -509,7 +505,7 @@ alter_table() {
 
     echo
     echo "=== Alter Table ==="
-    check_database_writable || return
+    check_database || return
     select_table || return
 
     while true; do

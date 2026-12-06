@@ -1,0 +1,4 @@
+employee_id:integer:yes
+full_name:string:no
+salary:integer:no
+test_case:string:no

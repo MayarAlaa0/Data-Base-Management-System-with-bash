@@ -7,3 +7,10 @@ g:l
 YES:Y
 Yes:change
 c:
+null:goood
+NULL:null
+ii:
+test_null_as_text:NULL
+test_null_as_null:
+ sama :shimaa 
+sama :shimaaa

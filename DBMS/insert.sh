@@ -3,19 +3,19 @@
 #  Insert Into Table  -  Database Menu option 4
 #  This file is loaded by main.sh with "source". It uses:
 #    DB_ROOT, current_db, DIGITS, validate_value                     (validation.sh)
-#    check_database_writable, select_table, load_table_meta,
-#    load_valid_records, check_records, READONLY_MODE, selected_table,
+#    check_database, select_table, load_table_meta,
+#    load_valid_records, check_records, selected_table,
 #    col_names, col_types, pk_index                                  (tables.sh)
 #    cm_ask_yes_no, cm_append_line                                   (common.sh)
 #
 #  Records are added at the end of <table>.data, values separated by ':'.
 #  An empty value = NULL (asked first, never allowed in the primary key).
+#  Spaces in a string (also at the start or end) are kept. Only spaces = a real value, NOT NULL.
 #  Any error prints a message and goes back to the Database Menu.
 #
-#  The .data file is read-only (444). The table is checked first, and just
-#  before writing it is checked again together with the new record. cm_append_line
-#  (common.sh) makes the file writable (u+w) only for the append and sets it back
-#  to 444 right after, also when the write fails.
+#  The table is checked first, and just before writing it is checked again
+#  together with the new record. cm_append_line (common.sh) adds the record
+#  in one step and cuts the file back if the write fails.
 # ==========================================================
 
 
@@ -26,10 +26,23 @@
 # The value goes in through the environment (not -v) so awk does not change
 # backslashes, and it is compared as text, so "1" and "1.0" are different.
 pk_exists() {
-    PK_VALUE="$3" awk -F':' -v col="$2" '
-        ($col "") == ENVIRON["PK_VALUE"] { found = 1; exit }
-        END { exit (found ? 0 : 1) }
-    ' "$1"
+    local file="$1"
+    local col="$2"
+    local target="$3"
+    local record
+    local -a fields
+
+    [[ -r "$file" ]] || return 2
+
+    while IFS= read -r record || [[ -n "$record" ]]; do
+        IFS=: read -r -a fields <<< "$record"
+
+        if [[ "${fields[col-1]}" == "$target" ]]; then
+            return 0
+        fi
+    done < "$file" || return 2
+
+    return 1
 }
 
 # Tells the user the result of pk_exists. $1 = its exit status, $2 = the value.
@@ -54,7 +67,7 @@ insert_into_table() {
 
     echo
     echo "=== Insert Into Table ==="
-    check_database_writable || return
+    check_database || return
     select_table || return
 
     meta="$DB_ROOT/$current_db/$selected_table.meta"
@@ -70,7 +83,8 @@ insert_into_table() {
     count="${#col_names[@]}"
     echo
     echo "Table '$selected_table' has $count column(s). Enter a value for each one."
-    echo "Rules: integer = whole number (e.g. 15, -3); string = text, no ':' and no space at the start or end."
+    echo "Rules: integer = whole number (e.g. 15, -3); string = text, no ':' (spaces are allowed, also at the start or end)."
+    echo "       A string of only spaces is allowed: it is a value, not NULL."
     echo "       Empty value = NULL (allowed in every column except the primary key)."
 
     # one record per round: repeat until the user answers "n"
@@ -110,6 +124,11 @@ insert_into_table() {
 
                 validate_value "$value" "${col_types[i]}" "${col_names[i]}" || continue
 
+                # only spaces (only a string gets here): a real value, not NULL (NULL is the EMPTY value)
+                if [[ -z "${value// /}" ]]; then
+                    echo "Note: ${#value} space(s) will be stored as a value, not as NULL. For a real NULL, leave the value empty."
+                fi
+
                 if (( i + 1 == pk_index )); then
                     pk_exists "$data_file" "$pk_index" "$value"; rc=$?
                     report_pk_check "$rc" "$value" || continue
@@ -127,7 +146,7 @@ insert_into_table() {
         # check again: things may have changed while the user was typing.
         # The table must still be healthy, and the table WITH the new record must be valid
         # (this also finds a primary key that was added by someone else in the meantime).
-        check_database_writable || return
+        check_database || return
         load_valid_records || { echo "Nothing was inserted."; return; }
         if ! ins_file_is_complete "$data_file"; then
             echo "Error: The data file of '$selected_table' is damaged (the last record has no line ending). Nothing was inserted."; return
@@ -136,7 +155,7 @@ insert_into_table() {
         new_lines=("${rows[@]}" "$line")
         check_records new_lines || { echo "Nothing was inserted."; return; }
 
-        # write the whole record in one step (common.sh: writable only for this append)
+        # write the whole record in one step (common.sh)
         if ! cm_append_line "$data_file" "$line"; then
             echo "Error: Failed to write to '$selected_table'. Nothing was inserted."; return
         fi

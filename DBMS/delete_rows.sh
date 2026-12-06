@@ -1,10 +1,10 @@
 #!/bin/bash
 # ==========================================================
 #  Delete From Table  -  Database Menu option 6   (loaded by main.sh with "source")
-#  Uses: check_database, select_table, load_table_meta, selected_table,
-#        col_names, col_types, pk_index                (tables.sh)
-#        read_menu_choice, choice                      (validation.sh)
-#        cm_split_record, cm_ask_yes_no, cm_load_records   (common.sh)
+#  Uses: check_database, select_table, load_table_meta, load_valid_records,
+#        selected_table, col_names, col_types, pk_index   (tables.sh)
+#        read_menu_choice, choice                         (validation.sh)
+#        cm_split_record, cm_ask_yes_no, cm_save_rows     (common.sh)
 #        wh_ask_conditions, wh_text, wh_row_matches, wh_count (where.sh)
 #
 #  Like MySQL:  DELETE FROM table [WHERE conditions]
@@ -39,28 +39,12 @@ dr_split_rows() {
 }
 
 
-# Writes kept_rows to a temporary file, then mv replaces the .data file in one step.
-# If anything fails, the temporary file is removed and the original is untouched.
+# Saves kept_rows with cm_save_rows (common.sh): the kept records are checked first,
+# written to a temporary file, then mv replaces the .data file in one step.
+# An empty kept_rows gives an empty file. If anything fails, the temporary file is
+# removed and the original is untouched.
 dr_save_rows() {
-    local temp_file="$DB_ROOT/$current_db/.$selected_table.data.del.tmp"
-
-    check_database || return 1
-
-    if {
-        if (( ${#kept_rows[@]} > 0 )); then
-            printf '%s\n' "${kept_rows[@]}" > "$temp_file"
-        else
-            : > "$temp_file"
-        fi &&
-        chmod --reference="$data_file" -- "$temp_file" &&
-        mv -- "$temp_file" "$data_file"
-    } 2>/dev/null; then
-        return 0
-    fi
-
-    rm -f -- "$temp_file" 2>/dev/null
-    echo "Error: Failed to save the data file of '$selected_table'. The original data was not changed."
-    return 1
+    cm_save_rows kept_rows del
 }
 
 
@@ -79,7 +63,7 @@ delete_rows() {
 
     # the table must be complete and healthy before anything is asked
     load_table_meta "$meta_file" || return
-    cm_load_records || return
+    load_valid_records || return
     if (( ${#rows[@]} == 0 )); then
         echo "Table '$selected_table' has no records. Nothing to delete."
         return
@@ -117,7 +101,7 @@ delete_rows() {
 
     # check again: the file may have changed while the user was answering
     check_database || return
-    cm_load_records || return
+    load_valid_records || return
     dr_split_rows "$mode"
     if (( ${#rows[@]} != before )); then
         echo "Error: The table '$selected_table' changed while you were answering. Nothing was deleted."

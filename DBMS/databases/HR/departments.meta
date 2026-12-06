@@ -1,0 +1,2 @@
+department_id:integer:yes
+department_name:string:no
