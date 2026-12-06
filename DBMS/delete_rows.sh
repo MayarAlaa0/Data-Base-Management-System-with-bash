@@ -1,32 +1,11 @@
 #!/bin/bash
-# ==========================================================
-#  Delete From Table  -  Database Menu option 6   (loaded by main.sh with "source")
-#  Uses: check_database, select_table, load_table_meta, load_valid_records,
-#        selected_table, col_names, col_types, pk_index   (tables.sh)
-#        read_menu_choice, choice                         (validation.sh)
-#        cm_split_record, cm_ask_yes_no, cm_save_rows     (common.sh)
-#        wh_ask_conditions, wh_text, wh_row_matches, wh_count (where.sh)
-#
-#  Like MySQL:  DELETE FROM table [WHERE conditions]
-#    - no WHERE : every record is removed, the table and its .meta stay
-#    - WHERE    : only the matching records are removed
-#  The .data file is not touched until the user confirms. The kept records are
-#  written to a temporary file in their original order, then mv replaces the
-#  .data file in one step. The .meta file is never touched.
-#
-#  Shared variables (declared "local" in delete_rows, so nothing leaks out):
-#  rows, pk_values, kept_rows, deleted_count, REC, columns, meta_file, data_file
-# ==========================================================
 
-
-# Sorts the records of "rows" into kept_rows (stay) and deleted_count (go).
-# $1 = "all" -> every record goes, "where" -> the ones that match the wh_* conditions.
 dr_split_rows() {
     local mode="$1" r
 
     kept_rows=()
     deleted_count=0
-    shopt -u nocasematch                     # LIKE and = are case-sensitive
+    shopt -u nocasematch
 
     for r in "${!rows[@]}"; do
         cm_split_record "${rows[r]}"
@@ -38,17 +17,10 @@ dr_split_rows() {
     done
 }
 
-
-# Saves kept_rows with cm_save_rows (common.sh): the kept records are checked first,
-# written to a temporary file, then mv replaces the .data file in one step.
-# An empty kept_rows gives an empty file. If anything fails, the temporary file is
-# removed and the original is untouched.
 dr_save_rows() {
     cm_save_rows kept_rows del
 }
 
-
-# ---------- Delete From Table (Database Menu option 6) ----------
 delete_rows() {
     local meta_file data_file deleted_count mode before
     local rows=() pk_values=() kept_rows=() REC=() columns=()
@@ -61,7 +33,6 @@ delete_rows() {
     meta_file="$DB_ROOT/$current_db/$selected_table.meta"
     data_file="$DB_ROOT/$current_db/$selected_table.data"
 
-    # the table must be complete and healthy before anything is asked
     load_table_meta "$meta_file" || return
     load_valid_records || return
     if (( ${#rows[@]} == 0 )); then
@@ -69,7 +40,6 @@ delete_rows() {
         return
     fi
 
-    # all records, or the ones that match a WHERE
     echo
     echo "1. Delete all records"
     echo "2. Delete records that match a condition (WHERE)"
@@ -99,7 +69,6 @@ delete_rows() {
     cm_ask_yes_no "Delete $deleted_count record(s) from '$selected_table' permanently?" ||
         { echo "Cancelled. Nothing was deleted."; return; }
 
-    # check again: the file may have changed while the user was answering
     check_database || return
     load_valid_records || return
     dr_split_rows "$mode"

@@ -1,36 +1,13 @@
 #!/bin/bash
-# ==========================================================
-#  Select From Table: an interactive query builder
-#  Loaded by main.sh with "source". Called from the Database Menu: 5) select_from_table
-#
-#  Uses:
-#    validation.sh  validate_value
-#    common.sh      cm_ask_yes_no, cm_choose_columns, cm_split_record
-#    where.sh       wh_ask_conditions, wh_text, wh_row_matches, wh_count
-#                   (the WHERE part, shared with Update Table)
-#    tables.sh      check_database, select_table, load_table_meta,
-#                   selected_table, col_names, col_types, pk_index
-#  It only reads the .meta and .data files, it never changes them.
-#  It works the same for tables with and without a primary key.
-#
-#   FROM    select_table           which table
-#   SELECT  choose_select_columns  which columns to show   -> columns
-#   WHERE   collect_where          optional conditions     -> wh_* arrays
-#   run     run_select_query       read .data, keep matching rows -> result_cells
-#   show    print_result_table     table + messages
-# ==========================================================
 
-result_cells=()        # the shown cells of all matching rows, one row after the other
-result_widths=()       # width of every shown column (for the table layout)
-result_rows=0          # number of matching rows
-total_records=0        # number of valid records read from the .data file
-bad_count=0            # number of malformed records that were skipped
-bad_notes=()           # the first few malformed records: "line N: reason"
+result_cells=()        
+result_widths=()       
+result_rows=0          
+total_records=0        
+bad_count=0            
+bad_notes=()           
 
 
-# ----- SELECT: which columns to show -----
-
-# Fills "columns" (declared local in select_from_table), in the table's own order.
 choose_select_columns() {
     echo
     echo "--- SELECT: choose the columns to show ---"
@@ -39,14 +16,11 @@ choose_select_columns() {
             columns=("${!col_names[@]}")
             return 0
         fi
-        cm_choose_columns && return 0        # 0 there = back to the question
+        cm_choose_columns && return 0        
     done
 }
 
 
-# ----- WHERE -----
-
-# Asks for the optional WHERE part. wh_count stays 0 if there is no filter.
 collect_where() {
     wh_count=0
 
@@ -61,11 +35,6 @@ collect_where() {
     fi
 }
 
-
-# ----- Reading the records -----
-
-# Returns 0 if the record in REC is well-formed, otherwise puts the reason in $bad_reason.
-# An empty value is NULL (valid), so only the integers that are not empty are checked.
 record_is_valid() {
     local i n="${#col_names[@]}"
 
@@ -81,9 +50,6 @@ record_is_valid() {
     return 0
 }
 
-# $1 = path of the .data file. Reads every record once, in file order, and keeps
-# the shown columns of the matching ones in result_cells. Does not change the file.
-# Malformed records are skipped and counted (see bad_count / bad_notes).
 run_select_query() {
     local data="$1" line lineno=0 j idx cell bad_reason
     local -a REC=()
@@ -91,15 +57,12 @@ run_select_query() {
     result_cells=(); result_widths=(); result_rows=0
     total_records=0; bad_count=0; bad_notes=()
     for idx in "${columns[@]}"; do result_widths+=("${#col_names[idx]}"); done
-    shopt -u nocasematch                     # LIKE and = are case-sensitive
+    shopt -u nocasematch                     
 
-    # "|| [[ -n $line ]]" also reads a last line without a line ending
     while IFS= read -r line || [[ -n "$line" ]]; do
         (( ++lineno ))
         cm_split_record "$line"
 
-        # an empty line is an error, except in a one-column table (there it is a NULL record,
-        # possible when the table has no primary key)
         if [[ -z "$line" ]] && (( ${#col_names[@]} != 1 )); then
             bad_reason="empty line"
         elif record_is_valid; then
@@ -111,8 +74,7 @@ run_select_query() {
             continue
         fi
         (( ++total_records ))
-
-        # no conditions = every record (wh_row_matches is only for 1+ conditions)
+        
         if (( wh_count > 0 )); then
             wh_row_matches || continue
         fi
@@ -129,10 +91,6 @@ run_select_query() {
 }
 
 
-# ----- Showing the result -----
-
-# $1 = name of an array that holds the cells, $2 = position of the row's first cell.
-# Prints one row padded to the column widths.
 print_table_row() {
     local -n cells="$1"
     local first="$2" cols="${#columns[@]}" out="|" cell pad j
@@ -182,7 +140,6 @@ print_result_table() {
     fi
 }
 
-# Prints the query as text, e.g.  SELECT name, age FROM people WHERE age > 30
 query_text() {
     local text="SELECT " idx first=1
     for idx in "${columns[@]}"; do
@@ -203,11 +160,10 @@ select_from_table() {
     echo "=== Select From Table ==="
     check_database || return
 
-    select_table || return                    # FROM
+    select_table || return                    
     meta="$DB_ROOT/$current_db/$selected_table.meta"
     data="$DB_ROOT/$current_db/$selected_table.data"
 
-    # the table must be complete and healthy before anything is asked
     load_table_meta "$meta" || return
     if [[ ! -f "$data" ]]; then
         echo "Error: The data file of table '$selected_table' (.data) is missing."; return
@@ -216,8 +172,8 @@ select_from_table() {
         echo "Error: The data file of table '$selected_table' (.data) cannot be read."; return
     fi
 
-    choose_select_columns                     # SELECT
-    collect_where                             # WHERE
+    choose_select_columns                     
+    collect_where                             
 
     echo
     echo "Query: $(query_text)"

@@ -1,0 +1,3 @@
+student_id:integer:yes
+first_name:string:no
+last_name:string:no
