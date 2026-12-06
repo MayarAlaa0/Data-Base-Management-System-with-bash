@@ -1,22 +1,4 @@
 #!/bin/bash
-# ==========================================================
-#  Database operations: Create / List / Connect / Drop
-#  Loaded by main.sh with "source", so it can use:
-#    DB_ROOT, current_db, validate_name, MAX_NAME_LEN, database_menu,
-#    pick_from_list, sort_names, print_names, find_listed_name, ORDERED_NAMES (validation.sh)
-#    cm_ask_yes_no (common.sh)
-#  A wrong input (bad name, name not found, bad answer) shows an error
-#  and asks again. Only a system problem (a failed mkdir/rm)
-#  goes back to the Main Menu.
-#  Going back: Create, Drop and Connect accept 0 to return to the Main Menu.
-#  (0 alone is never a valid name, because a name must start with a letter,
-#   so names like 0abc or 05 still get the normal error message.)
-# ==========================================================
-
-
-# Fills ORDERED_NAMES with the databases (folders of DB_ROOT) in alphabetic order.
-# A folder with an invalid name (hidden ".x", "my-db", a reserved word ...) is ignored,
-# the same way load_tables ignores invalid table names.
 load_databases() {
     local d
     ORDERED_NAMES=()
@@ -29,10 +11,6 @@ load_databases() {
     sort_names
 }
 
-# $1 = the question, $2 = "back" (optional).
-# Shows the databases and asks for a number or a name.
-# The real name goes into $picked. Returns 1 (after a message) if there is none.
-# With "back", "0) Go Back to Main Menu" is shown and typing 0 returns 2.
 select_database() {
     load_databases
 
@@ -48,8 +26,6 @@ select_database() {
     pick_from_list "Database" "$1" "$2"
 }
 
-
-# ---------- 1) Create Database ----------
 create_database() {
     local name existing
 
@@ -60,11 +36,9 @@ create_database() {
     echo "       max $MAX_NAME_LEN characters, no spaces, no duplicates, no MySQL reserved keywords."
     echo
 
-    # ask again until the name is valid and not already used (0 = back)
     while true; do
         IFS= read -r -p "Enter database name (0 to go back): " name || { echo; exit 0; }
 
-        # exactly 0 = back to the Main Menu (0abc, 05 ... still get the normal name error)
         if [[ "$name" == "0" ]]; then
             echo "Cancelled. No database was created."
             return
@@ -72,7 +46,6 @@ create_database() {
 
         validate_name "$name" "Database" || continue
 
-        # the name must not exist already (letter case is ignored)
         load_databases
         existing=$(find_listed_name "$name")
         if [[ "$existing" == "$name" ]]; then
@@ -105,20 +78,16 @@ list_databases() {
     fi
 }
 
-
-# ---------- 4) Drop Database ----------
 drop_database() {
     local existing
 
     echo
     echo "=== Drop Database ==="
-    # 0 = Go Back to Main Menu (returns without dropping anything)
     select_database "Enter database number or name to drop (0 to go back): " back || return
     existing="$picked"
 
     cm_ask_yes_no "Drop '$existing' and ALL its tables permanently?" || { echo "Cancelled. Nothing was deleted."; return; }
 
-    # delete, then check that it is really gone
     rm -rf -- "$DB_ROOT/$existing" 2>/dev/null
     if [[ -e "$DB_ROOT/$existing" ]]; then
         echo "Error: Failed to drop database '$existing'."
@@ -127,20 +96,17 @@ drop_database() {
     fi
 }
 
-
-# ---------- 3) Connect To Database ----------
 connect_database() {
     local existing
 
     echo
     echo "=== Connect To Database ==="
-    # 0 = Go Back to Main Menu (returns without connecting)
     select_database "Enter database number or name to connect to (0 to go back): " back || return
     existing="$picked"
 
     current_db="$existing"
     echo "Done: Connected to database '$current_db'."
 
-    database_menu          # in tables.sh - returns when the user picks "Back"
+    database_menu          
     current_db=""
 }

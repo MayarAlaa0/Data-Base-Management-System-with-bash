@@ -1,40 +1,12 @@
 #!/bin/bash
-# ==========================================================
-#  WHERE conditions (used by Update Table)
-#  This file is loaded by main.sh with "source". It uses:
-#    DIGITS, MAX_INT_DIGITS, validate_value, read_menu_choice   (validation.sh)
-#    col_names, col_types                                       (tables.sh)
-#    cm_choose_columns, cm_ask_yes_no                           (common.sh)
-#  It never reads or writes any file. It only asks for the conditions
-#  and tells whether ONE record (the array REC) passes them.
-#
-#  What a condition looks like:   column  operator  value
-#    integer column:  =  !=  >  <  >=  <=  IS NULL  IS NOT NULL
-#    string  column:  =  !=  LIKE  NOT LIKE  IS NULL  IS NOT NULL
-#  Several conditions are joined with AND / OR, read from left to right.
-#  AND is evaluated before OR (the SQL rule):  a OR b AND c = a OR (b AND c)
-#
-#  NULL rules (same as SQL):
-#    - IS NULL / IS NOT NULL are the ONLY way to look for NULL values.
-#    - Every other operator is false for a NULL value
-#      (NULL = 0 is false, NULL != 'Ali' is false, NULL NOT LIKE 'A%' is false).
-#    - Typing NULL (or an empty value) as the value to compare with is an
-#      error that tells the user to use IS NULL / IS NOT NULL.
-#
-#  The functions use the prefix wh_ so they never clash with select.sh.
-# ==========================================================
 
-wh_col=()      # per condition: column number (0 = first column)
-wh_op=()       # per condition: the operator
-wh_val=()      # per condition: the value typed ("" for IS NULL / IS NOT NULL)
-wh_glob=()     # per condition: the LIKE pattern as a Bash pattern
-wh_conn=()     # per condition: AND / OR (joins it to the ones before, "" for the first)
-wh_count=0     # number of conditions
+wh_col=()
+wh_op=()
+wh_val=()
+wh_glob=()
+wh_conn=()
+wh_count=0
 
-
-# ---------- 1) Ask for the conditions ----------
-# Asks for at least one condition and fills the wh_* arrays.
-# Returns 1 if the user typed 0 (back) at the first column question.
 wh_ask_conditions() {
     local i raw index type op allowed value glob char connector=""
     local -a words columns=() ops=()
@@ -43,8 +15,6 @@ wh_ask_conditions() {
 
     while true; do
 
-        # ----- the column (number or name): the same question as in Update / Alter -----
-        # 0 = back. At the first condition it leaves; later it just stops adding conditions.
         if ! cm_choose_columns one; then
             if (( wh_count == 0 )); then return 1; fi
             return 0
@@ -52,14 +22,13 @@ wh_ask_conditions() {
         index="${columns[0]}"
         type="${col_types[index]}"
 
-        # ----- the operator (number or symbol) -----
         if [[ "$type" == "integer" ]]; then
             ops=("=" "!=" ">" "<" ">=" "<=" "IS NULL" "IS NOT NULL")
         else
             ops=("=" "!=" "LIKE" "NOT LIKE" "IS NULL" "IS NOT NULL")
         fi
-        printf -v allowed '%s, ' "${ops[@]}"          # "=, !=, ..., IS NOT NULL, "
-        allowed="${allowed%, }"                         # remove the last ", "
+        printf -v allowed '%s, ' "${ops[@]}"
+        allowed="${allowed%, }"
 
         echo
         echo "Operators for $type column '${col_names[index]}':"
@@ -70,7 +39,7 @@ wh_ask_conditions() {
         op=""
         while [[ -z "$op" ]]; do
             IFS= read -r -p "Choose the operator (number or symbol) [1-${#ops[@]}]: " raw || { echo; exit 0; }
-            read -r -a words <<< "$raw"                 # "not   like" -> "not like"
+            read -r -a words <<< "$raw"
             raw="${words[*]}"
             raw="${raw^^}"
 
@@ -94,7 +63,6 @@ wh_ask_conditions() {
             fi
         done
 
-        # ----- the value (IS NULL / IS NOT NULL need no value) -----
         value=""
         glob=""
         if [[ "$op" != "IS "* ]]; then
@@ -104,23 +72,19 @@ wh_ask_conditions() {
             while true; do
                 IFS= read -r -p "Enter the value to compare '${col_names[index]}' ($type) with: " value || { echo; exit 0; }
 
-                # NULL cannot be compared with = or >. Tell the user what to use instead.
                 if [[ -z "$value" ]]; then
                     echo "Error: The value cannot be empty. To find empty (NULL) values choose the operator IS NULL or IS NOT NULL."
                     continue
                 fi
-                if [[ "${value^^}" == "NULL" ]]; then
-                    echo "Error: 'NULL' cannot be used as a value to compare with. To find NULL values choose the operator IS NULL or IS NOT NULL."
+                if [[ "${value^^}" == "NULL" && "$type" == "integer" ]]; then
+                    echo "Error: 'NULL' is not an integer. To find NULL values choose the operator IS NULL or IS NOT NULL."
                     continue
                 fi
 
-                # the same rules as Insert
                 validate_value "$value" "$type" "${col_names[index]}" || continue
                 break
             done
 
-            # LIKE: % and _ are the only wildcards. Every other character gets a '\'
-            # in front of it, so Bash matches it as it is (even * ? [ ] and \).
             if [[ "$op" == *LIKE ]]; then
                 for (( i = 0; i < ${#value}; i++ )); do
                     char="${value:i:1}"
@@ -143,7 +107,6 @@ wh_ask_conditions() {
         echo
         echo "Filter so far: $(wh_text)"
 
-        # another condition?
         cm_ask_yes_no "Add another condition?" || return 0
 
         echo "  1) AND"
@@ -153,9 +116,6 @@ wh_ask_conditions() {
     done
 }
 
-
-# ---------- 2) Print the conditions as text ----------
-# Example:  WHERE age > 21 AND name LIKE 'A%' OR salary IS NULL
 wh_text() {
     local k name
     local text="WHERE"
@@ -173,9 +133,6 @@ wh_text() {
     printf '%s' "$text"
 }
 
-
-# ---------- 3) Does the record pass ONE condition? ----------
-# $1 = condition number (from 0). The record is in the array REC.
 wh_condition_true() {
     local k="$1"
     local v="${REC[wh_col[k]]}"
@@ -184,7 +141,6 @@ wh_condition_true() {
     local type="${col_types[wh_col[k]]}"
     local int_re="^(0|-?[1-9][$DIGITS]{0,$((MAX_INT_DIGITS - 1))})\$"
 
-    # NULL: only IS NULL / IS NOT NULL can see it, every other operator is false
     if [[ "$op" == "IS NULL" ]]; then
         [[ -z "$v" ]]; return
     elif [[ "$op" == "IS NOT NULL" ]]; then
@@ -193,7 +149,6 @@ wh_condition_true() {
     if [[ -z "$v" ]]; then return 1; fi
 
     if [[ "$type" == "integer" ]]; then
-        # a value that is not a clean integer (file edited by hand) is never calculated with
         if [[ ! "$v" =~ $int_re ]]; then return 1; fi
         case "$op" in
             "=")  (( v == w )) ;;
@@ -215,11 +170,6 @@ wh_condition_true() {
     fi
 }
 
-
-# ---------- 4) Does the record pass ALL the conditions? ----------
-# The record is in the array REC. AND is evaluated before OR:
-#   c1 OR c2 AND c3  =  c1 OR (c2 AND c3)
-# "group" is the AND-group being built, "total" is the OR of the finished groups.
 wh_row_matches() {
     local k r group=0 total=0
 
@@ -231,7 +181,7 @@ wh_row_matches() {
         elif [[ "${wh_conn[k]}" == "AND" ]]; then
             group=$(( group && r ))
         else
-            total=$(( total || group ))        # OR: close the group, start a new one
+            total=$(( total || group ))
             group=$r
         fi
     done

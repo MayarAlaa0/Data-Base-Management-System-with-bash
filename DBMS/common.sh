@@ -1,33 +1,9 @@
 #!/bin/bash
-# ==========================================================
-#  Helpers shared by update_rows.sh, alter_table.sh, insert.sh and gui.sh
-#  Loaded by main.sh with "source" (add common.sh to the list in main.sh).
-#  Uses: DB_ROOT, current_db, DIGITS, selected_table, col_names, col_types, pk_index (tables.sh)
-#
-#  The functions share variables that the CALLER declares with "local"
-#  (in Bash a function can use the local variables of the function that called it):
-#    data_file   path of the .data file (set by the caller before load_valid_records)
-#    rows        every record line of the table        (filled by load_valid_records, tables.sh)
-#    pk_values   the primary key of every record       (filled by load_valid_records, tables.sh)
-#    REC         the values of one record              (filled by cm_split_record)
-#    columns     chosen column positions, 0 = first   (filled by cm_choose_columns)
-#
-#  FILE WRITES (the program never changes file permissions):
-#    - REPLACING a file (Update / Delete: cm_save_rows below; Alter: at_save) is done with a
-#      temporary file + mv. The temporary file gets the normal permissions of the current user.
-#    - APPENDING (Insert) uses cm_append_line below.
-# ==========================================================
 
-
-# $1 = one line of the .data file -> its values go into the array REC.
-# The extra ':' keeps an empty LAST value (NULL):  "105:Mona:" -> 105, Mona, (empty)
 cm_split_record() {
     IFS=: read -r -a REC <<< "$1:"
 }
 
-
-# $1 = the question. Asks until the answer is y/yes or n/no.
-# Returns 0 for yes, 1 for no.
 cm_ask_yes_no() {
     local answer
 
@@ -42,11 +18,6 @@ cm_ask_yes_no() {
     done
 }
 
-
-# $1 = path of a .data file, $2 = the record line to add.
-# Adds ONE record at the end of the data file. A failed write is cut back to
-# the old size, so nothing is left half written.
-# Returns 0 if the record was written, 1 if not.
 cm_append_line() {
     local file="$1" line="$2" old_size
 
@@ -56,12 +27,10 @@ cm_append_line() {
         return 0
     fi
 
-    truncate -s "$old_size" -- "$file" 2>/dev/null         # cut the file back to what it was
+    truncate -s "$old_size" -- "$file" 2>/dev/null
     return 1
 }
 
-
-# Prints the columns of the chosen table with their numbers.
 cm_show_structure() {
     local i mark
 
@@ -78,13 +47,6 @@ cm_show_structure() {
     done
 }
 
-
-# $1 = name of an array with the record lines to save, $2 = a short tag for the temporary
-# file name (upd / del). Used by Update and Delete (and the GUI).
-# Replaces the .data file with those lines in ONE step: the lines are checked first, written
-# to a temporary file, then mv replaces the .data file. An empty array gives an empty file.
-# If anything fails, the temporary file is removed and the original is untouched.
-# Needs: data_file, selected_table (set by the caller), check_records (tables.sh).
 cm_save_rows() {
     local -n cm_rows="$1"
     local temp_file="$DB_ROOT/$current_db/.$selected_table.data.$2.tmp"
@@ -92,18 +54,17 @@ cm_save_rows() {
 
     check_database || return 1
 
-    # the new data must be valid (types, primary key empty / repeated) before it is written
     if ! check_records "$1"; then
         echo "Error: The new data is not valid. The original data was not changed."
         return 1
     fi
 
-    rm -f -- "$temp_file" 2>/dev/null                  # a leftover of an earlier failure
+    rm -f -- "$temp_file" 2>/dev/null
 
     if (( ${#cm_rows[@]} > 0 )); then
         printf '%s\n' "${cm_rows[@]}" > "$temp_file" 2>/dev/null || ok=0
     else
-        : > "$temp_file" 2>/dev/null || ok=0           # no record is left: an empty file
+        : > "$temp_file" 2>/dev/null || ok=0
     fi
 
     if (( ok == 1 )) && ! mv -- "$temp_file" "$data_file" 2>/dev/null; then
@@ -118,16 +79,10 @@ cm_save_rows() {
     return 0
 }
 
-
-# Checks the list of columns typed by the user and puts their positions into
-# "columns" (in the table's own order).
-# $1 = the typed list (spaces around it already removed), $2 = "one" or empty.
-# Returns 1 (after an error message) if the list is not valid.
 cm_parse_columns() {
     local one="$2" i item index
-    local -a items chosen=()          # chosen[2]=1 means column 2 was already chosen
+    local -a items chosen=()
 
-    # the extra ',' keeps an empty last item, so "2," is an error
     IFS=',' read -r -a items <<< "$1,"
     if [[ "$one" == "one" ]] && (( ${#items[@]} > 1 )); then
         echo "Error: Choose only one column."
@@ -135,14 +90,14 @@ cm_parse_columns() {
     fi
 
     for item in "${items[@]}"; do
-        read -r item <<< "$item"                  # remove spaces around the item
+        read -r item <<< "$item"
         index=-1
 
         case "$item" in
             "")
                 echo "Error: Empty item in the list."
                 return 1 ;;
-            *[!0-9]*)                             # not only digits -> a column name
+            *[!0-9]*)
                 for (( i = 0; i < ${#col_names[@]}; i++ )); do
                     if [[ "${col_names[i],,}" == "${item,,}" ]]; then index=$i; fi
                 done
@@ -150,7 +105,7 @@ cm_parse_columns() {
                     echo "Error: Column '$item' does not exist."
                     return 1
                 fi ;;
-            0?*|??????????*)                      # leading zero or too long
+            0?*|??????????*)
                 echo "Error: '$item' is not a valid column number."
                 return 1 ;;
             *)
@@ -168,7 +123,6 @@ cm_parse_columns() {
         chosen[index]=1
     done
 
-    # the positions of "chosen" come out from small to big = the table's order
     columns=()
     for i in "${!chosen[@]}"; do
         columns+=("$i")
@@ -176,12 +130,6 @@ cm_parse_columns() {
     return 0
 }
 
-
-# Asks for columns by number or name. The result goes into "columns" (in the
-# table's own order). Asks again until the input is valid.
-# $1 = "one"  -> exactly ONE column      (example:  3  or  age)
-#      empty  -> one or more columns separated by commas  (example: 2,4  or  name,salary)
-# Returns 1 if the user typed 0 (back).
 cm_choose_columns() {
     local one="$1" raw prompt
 
@@ -195,7 +143,7 @@ cm_choose_columns() {
         cm_show_structure
 
         IFS= read -r -p "$prompt" raw || { echo; exit 0; }
-        read -r raw <<< "$raw"                    # remove spaces around the input
+        read -r raw <<< "$raw"
 
         if [[ -z "$raw" ]]; then
             echo "Error: You didn't select any column."

@@ -1,22 +1,10 @@
 #!/bin/bash
-# ==========================================================
-#  Shared rules and input checking
-#  Loaded by main.sh with "source". Used by databases.sh and tables.sh.
-#    validate_name     - naming rules for databases, tables and columns
-#    read_menu_choice  - reads and checks a number (menus and choices)
-#    validate_value    - checks a value against a column datatype (integer/string)
-#    sort_names        - puts ORDERED_NAMES in simple alphabetic order (A-Z)
-#    print_names / find_listed_name - show and search the ordered list
-#    pick_from_list    - asks for a number OR a name from ORDERED_NAMES (result in $picked)
-# ==========================================================
 
 MAX_NAME_LEN=64
 
-# Listed one by one: ranges like [A-Za-z] may also match letters such as 'é'
 LETTERS="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 DIGITS="0123456789"
 
-# MySQL 8.0 reserved words: not allowed as names
 RESERVED="
     accessible add all alter analyze and as asc asensitive before between bigint binary blob
     both by call cascade case change char character check collate column condition constraint
@@ -45,20 +33,11 @@ RESERVED="
     zerofill
 "
 
-# Same list on ONE line, with a space on both sides of every word.
-# $RESERVED without quotes is split into words, and echo joins them with ONE space.
-# Lets validate_name search it with a simple pattern:  *" word "*
 RESERVED_PADDED=" $(echo $RESERVED) "
 
-
-# ---------- Name rules (databases, tables, columns) ----------
-# $1 = the name to check
-# $2 = what is being named: "Database", "Table" or "Column"
-# Returns 0 if valid, or prints an error and returns 1
 validate_name() {
     local name="$1" kind="$2" bad
 
-    # spaces and empty input
     if [[ -z "$name" ]]; then
         echo "Error: $kind name cannot be empty."; return 1
     elif [[ "$name" =~ ^[[:space:]]+$ ]]; then
@@ -71,12 +50,10 @@ validate_name() {
         echo "Error: $kind name cannot contain spaces. Use '_' instead (e.g. my_database)."; return 1
     fi
 
-    # length
     if (( ${#name} > MAX_NAME_LEN )); then
         echo "Error: $kind name is too long (${#name} characters). Maximum is $MAX_NAME_LEN."; return 1
     fi
 
-    # first character (must be a letter)
     if [[ "$name" =~ ^[$DIGITS]+$ ]]; then
         echo "Error: $kind name cannot be only numbers."; return 1
     elif [[ "$name" =~ ^[$DIGITS] ]]; then
@@ -84,13 +61,11 @@ validate_name() {
     elif [[ ! "${name:0:1}" =~ ^[$LETTERS]$ ]]; then
         echo "Error: $kind name cannot start with '${name:0:1}'. Start with a letter."; return 1
     fi
-    # allowed characters: English letters, numbers, '_' (list every bad character found)
     if [[ "$name" == *[!${LETTERS}${DIGITS}_]* ]]; then
         bad=$(echo "$name" | grep -o "[^${LETTERS}${DIGITS}_]" | sort -u | sed "s/.*/'&'/" | tr '\n' ' ')
         echo "Error: Invalid character(s): ${bad% }. Only letters, numbers and '_' are allowed."; return 1
     fi
 
-    # reserved MySQL keyword (any letter case)
     if [[ "$RESERVED_PADDED" == *" ${name,,} "* ]]; then
         echo "Error: '$name' is a reserved MySQL keyword and cannot be used as a ${kind,,} name."; return 1
     fi
@@ -98,11 +73,6 @@ validate_name() {
     return 0
 }
 
-
-# Reads a number (from $3 to $1) into $choice.
-# $2 = the question to show (optional, default is the menu question)
-# $3 = the lowest allowed number (optional, default is 1; use 0 when "0 = Back")
-# Returns 1 (after printing an error) if the input is invalid.
 read_menu_choice() {
     local max="$1" raw
     local min="${3:-1}"
@@ -126,25 +96,11 @@ read_menu_choice() {
     return 1
 }
 
+MAX_INT_DIGITS=18
 
-# ---------- Value rules (data typed into a table) ----------
-MAX_INT_DIGITS=18      # longest integer allowed (fits in a 64-bit number)
-
-# $1 = the value to check
-# $2 = the column datatype as stored in the .meta file: "integer" or "string"
-# $3 = the column name (used in the messages)
-# Returns 0 if valid, or prints an error and returns 1
-#
-# integer: whole numbers only, optional '-' at the start, no leading zeros, no spaces
-# string : any text. Spaces are allowed anywhere, including at the start and the end
-#          (they are kept exactly as typed). A value of ONLY spaces ("   ") is also
-#          allowed: it is a real value, different from NULL (NULL is the EMPTY value).
-#          Not allowed: empty, ':' (it separates the fields in the .data file)
-#          and control characters such as Tab
 validate_value() {
     local value="$1" type="$2" column="$3" digits
 
-    # empty input (NULL is never typed as a value: it is the empty value)
     if [[ -z "$value" ]]; then
         echo "Error: Value for '$column' cannot be empty."; return 1
     fi
@@ -184,15 +140,8 @@ validate_value() {
     return 0
 }
 
+ORDERED_NAMES=()
 
-# ---------- Ordering (shared by databases and tables) ----------
-
-ORDERED_NAMES=()            # the list of names, in simple alphabetic order (A-Z, letter case ignored)
-                            # (filled by load_databases / load_tables, then sort_names)
-
-# Sorts ORDERED_NAMES in simple alphabetic order, letter case ignored.
-# Every name gets its lower-case copy and a Tab in front, sort compares that copy,
-# then the copy is cut off again.
 sort_names() {
     local n line
     local -a sorted=()
@@ -204,7 +153,6 @@ sort_names() {
     ORDERED_NAMES=("${sorted[@]}")
 }
 
-# Prints ORDERED_NAMES as:   1) name
 print_names() {
     local i
     for i in "${!ORDERED_NAMES[@]}"; do
@@ -212,7 +160,6 @@ print_names() {
     done
 }
 
-# $1 = name typed by the user. Prints the real name from ORDERED_NAMES (any letter case).
 find_listed_name() {
     local n
     for n in "${ORDERED_NAMES[@]}"; do
@@ -224,11 +171,6 @@ find_listed_name() {
     return 1
 }
 
-# Asks the user to pick one item of ORDERED_NAMES by its NUMBER or its NAME.
-# Asks again until the input is valid and the item exists.
-# $1 = what is picked: "Database" or "Table"   $2 = the question to show
-# $3 = "back" (optional): typing 0 is then allowed and returns 2 (= go back)
-# Puts the real name (as stored on disk) in $picked.
 picked=""
 pick_from_list() {
     local kind="$1" prompt="$2" allow_back="$3" raw found
@@ -240,7 +182,6 @@ pick_from_list() {
             return 2
         fi
 
-        # a number from the list (names can never be only digits, so this is not ambiguous)
         if [[ "$raw" =~ ^[$DIGITS]+$ ]]; then
             if [[ "$raw" =~ ^0[$DIGITS]+$ ]]; then
                 echo "Error: '$raw' has leading zeros. Type the number plainly (e.g. 1)."
@@ -253,7 +194,6 @@ pick_from_list() {
             continue
         fi
 
-        # a name (letter case is ignored: 'SCHOOL' finds 'school')
         validate_name "$raw" "$kind" || continue
         if found=$(find_listed_name "$raw"); then
             picked="$found"

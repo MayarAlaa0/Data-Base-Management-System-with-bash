@@ -1,0 +1,3 @@
+course_id:integer:yes
+Course_name:string:no
+Duration:integer:no

@@ -1,24 +1,4 @@
 #!/bin/bash
-# ==========================================================
-#  Bash DBMS - Zenity GUI          START HERE:  bash gui.sh
-#
-#  A graphical front end for the same backend as main.sh. It loads the same
-#  files with "source" and reuses their non-interactive functions
-#  (validate_name, validate_value, load_table_meta, load_tables, pk_exists,
-#   wh_row_matches, run_select_query, dr_split_rows, dr_save_rows,
-#   ur_pk_taken, ur_save_record, at_save, save_table ...).
-#  Only the parts that ask questions in the terminal (read -p) are replaced
-#  by zenity dialogs. The storage format (.meta / .data) is not changed.
-#
-#  gz_call runs a backend function in the CURRENT shell (so it can set
-#  variables) and keeps what it prints in $GZ_MSG, which is shown in a dialog.
-#  Every dialog that is cancelled (Cancel / Esc / window closed) = go back.
-#
-#  File permissions are NOT managed by the program: the normal Linux
-#  permissions of the current user (umask) apply.
-#
-#  Needs: bash 4.4+, zenity, a graphical session (DISPLAY / WAYLAND_DISPLAY).
-# ==========================================================
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 DB_ROOT="$SCRIPT_DIR/databases"
@@ -26,7 +6,6 @@ DB_ROOT="$SCRIPT_DIR/databases"
 current_db=""
 choice=""
 
-# ---------- Requirements ----------
 if ! command -v zenity > /dev/null 2>&1; then
     echo "Error: zenity is not installed. Install it first (e.g. sudo apt install zenity)." >&2
     exit 1
@@ -36,7 +15,6 @@ if [[ -z "$DISPLAY" && -z "$WAYLAND_DISPLAY" ]]; then
     exit 1
 fi
 
-# ---------- Load the backend (same files and checks as main.sh) ----------
 for file in validation.sh common.sh databases.sh tables.sh insert.sh list_drop.sh where.sh update_rows.sh select.sh alter_table.sh delete_rows.sh; do
     path="$SCRIPT_DIR/$file"
     [[ -f "$path" ]] || { echo "Error: $file not found next to gui.sh." >&2; exit 1; }
@@ -52,47 +30,34 @@ GZ_THEME_DIR=""
 trap 'rm -f "$GZ_TMP"; [[ -n "$GZ_THEME_DIR" ]] && rm -rf -- "$GZ_THEME_DIR"' EXIT
 trap 'exit 0' INT TERM
 
-# ---------- Background picture of the menus ----------
-# zenity has no option for a background, but GTK reads a style file (gtk.css)
-# from $XDG_CONFIG_HOME. We make a private config folder with a gtk.css that
-# puts menu_bg.png in the top-right corner, and give it ONLY to the menu
-# windows (see gz_menu). Other apps and the other dialogs are not touched.
-# No menu_bg.png next to gui.sh = menus without a picture, nothing else changes.
 if [[ -r "$SCRIPT_DIR/menu_bg.png" ]] && GZ_THEME_DIR="$(mktemp -d)"; then
     mkdir -p "$GZ_THEME_DIR/gtk-4.0" "$GZ_THEME_DIR/gtk-3.0"
     cp -- "$SCRIPT_DIR/menu_bg.png" "$GZ_THEME_DIR/menu_bg.png"
     for v in gtk-4.0 gtk-3.0; do
         cat > "$GZ_THEME_DIR/$v/gtk.css" <<'CSS'
-/* the whole window is white; menu_bg.png is the logo in the top-left corner
-   (the space from the edges is part of the picture) */
 window, window.background, dialog {
     background-color: #ffffff;
     background-image: url("../menu_bg.png");
     background-repeat: no-repeat;
     background-position: left top;
 }
-/* the parts on top of the window: no colour of their own, so they show the white */
 headerbar, .titlebar, .dialog-action-area, .dialog-action-box, actionbar, box, scrolledwindow, frame {
     background-color: transparent;
     background-image: none;
     box-shadow: none;
 }
 headerbar, .titlebar { border: none; }
-/* the list itself stays plain white */
 treeview, columnview, listview, .view {
     background-color: #ffffff;
 }
 CSS
     done
-    # keep the user's desktop settings (dark mode, fonts ...) in these windows
     [[ -d "$HOME/.config/dconf" ]] && ln -s "$HOME/.config/dconf" "$GZ_THEME_DIR/dconf"
     [[ -d "$HOME/.config/fontconfig" ]] && ln -s "$HOME/.config/fontconfig" "$GZ_THEME_DIR/fontconfig"
 else
     echo "Note: menu_bg.png was not found next to gui.sh, so the menus have no logo and no white background." >&2
 fi
 
-# zenity 4 renamed --icon-name to --icon (and warns about the old name);
-# zenity 3 only knows --icon-name. Pick the right one once.
 GZ_ZENITY_MAJOR=$(command zenity --version 2>/dev/null | cut -d. -f1)
 if [[ "$GZ_ZENITY_MAJOR" =~ ^[0-9]+$ ]] && (( GZ_ZENITY_MAJOR >= 4 )); then
     GZ_ICON_OPT="--icon"
@@ -100,36 +65,24 @@ else
     GZ_ICON_OPT="--icon-name"
 fi
 
-# Every zenity call goes through here: GTK/GLib print harmless warnings on
-# stderr (e.g. "Error while getting flags for FD") that only mess up the terminal.
 zenity() { command zenity "$@" 2>/dev/null; }
 
 GZ_TITLE="Bash DBMS"
-GZ_SEP=$'\x1e'          # separator of the values of a zenity form (never typed by a user)
-GZ_MSG=""               # text printed by the last gz_call
-FORM_VALUES=()          # values returned by gz_form
-GZ_FORM_PAGE=8          # max fields in one form window (more = several pages)
+GZ_SEP=$'\x1e'
+GZ_MSG=""
+FORM_VALUES=()
+GZ_FORM_PAGE=8
 
-# Rules shown when a name is asked (one short line each, so the dialog stays narrow)
 GZ_NAME_RULES="letters, numbers and _ only.
 Must start with a letter, max $MAX_NAME_LEN characters.
 No spaces, no MySQL reserved keywords."
 
-
-# ==========================================================
-#  Dialog helpers
-# ==========================================================
-
-# Escapes text for Pango markup (user data goes through this before it is shown)
 gz_esc() {
     local s="$1"
     s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"
     printf '%s' "$s"
 }
 
-# Dialog heading: big blue title + grey sub text. $1 = title, $2 = sub text (plain)
-# ONLY for dialogs that understand markup: --list, --forms, --info, --error,
-# --warning, --question. NOT for --entry (see gz_entry).
 gz_head() {
     printf "<span size='x-large' weight='bold' foreground='#3584e4'>%s</span>" "$(gz_esc "$1")"
     if [[ -n "$2" ]]; then
@@ -137,19 +90,15 @@ gz_head() {
     fi
 }
 
-gz_info()  { zenity --info    --title="$GZ_TITLE" --width=440 "$GZ_ICON_OPT"=dialog-information --text="$(gz_esc "$1")"; }
-gz_error() { zenity --error   --title="$GZ_TITLE - Error" --width=440 --text="$(gz_esc "$1")"; }
-gz_warn()  { zenity --warning --title="$GZ_TITLE - Warning" --width=440 --text="$(gz_esc "$1")"; }
+gz_info()  { zenity --info    --title="$GZ_TITLE" --width=440 --no-markup "$GZ_ICON_OPT"=dialog-information --text="$1"; }
+gz_error() { zenity --error   --title="$GZ_TITLE - Error" --width=440 --no-markup --text="$1"; }
+gz_warn()  { zenity --warning --title="$GZ_TITLE - Warning" --width=440 --no-markup --text="$1"; }
 
-# $1 = question, $2 = OK label, $3 = Cancel label, $4 = icon (optional). Returns 0 for OK.
 gz_confirm() {
-    zenity --question --title="$GZ_TITLE" --width=460 "$GZ_ICON_OPT"="${4:-dialog-question}" \
-           --ok-label="${2:-Yes}" --cancel-label="${3:-No}" --text="$(gz_esc "$1")"
+    zenity --question --title="$GZ_TITLE" --width=460 --no-markup "$GZ_ICON_OPT"="${4:-dialog-question}" \
+           --ok-label="${2:-Yes}" --cancel-label="${3:-No}" --text="$1"
 }
 
-# $1 = title, $2 = sub text, $3 = default value. Prints the typed text.
-# zenity --entry shows --text as PLAIN text (no Pango markup, so no gz_head here)
-# and treats "_" as a keyboard shortcut marker, so every "_" is doubled to be shown.
 gz_entry() {
     local text="$1"
     [[ -n "$2" ]] && text+=$'\n\n'"$2"
@@ -157,7 +106,6 @@ gz_entry() {
     zenity --entry --title="$GZ_TITLE - $1" --width=480 --text="$text" --entry-text="$3"
 }
 
-# Runs a backend function here (not in a subshell) and keeps its output in GZ_MSG.
 gz_call() {
     "$@" > "$GZ_TMP" 2>&1
     local rc=$?
@@ -165,20 +113,16 @@ gz_call() {
     return $rc
 }
 
-# Shows the message of the last failed gz_call
 gz_fail() {
     if [[ -n "$GZ_MSG" ]]; then gz_error "$GZ_MSG"; else gz_error "The operation failed."; fi
 }
 
-# $1 = title, $2 = sub text, then groups of 3: id label description
-# Prints the id of the chosen row. Cancel button text: $GZ_CANCEL (default "Back").
-# GZ_BG=1 shows the background picture (only the main and database menus use it).
 gz_menu() {
     local title="$1" sub="$2" out cfg="${XDG_CONFIG_HOME:-$HOME/.config}" pad="" height=470
     shift 2
     local -a rows=()
     while (( $# >= 3 )); do rows+=("$1" "$2" "$3"); shift 3; done
-    # with the logo: an empty line above the heading leaves room for the picture
+
     if [[ "$GZ_BG" == "1" && -n "$GZ_THEME_DIR" ]]; then cfg="$GZ_THEME_DIR"; pad=$'\n'; height=510; fi
 
     while true; do
@@ -192,10 +136,6 @@ gz_menu() {
     done
 }
 
-# A form with one text field per label. The values go into FORM_VALUES.
-# Long forms are split into pages of GZ_FORM_PAGE fields, so the window never
-# gets taller than the screen (a too tall window is pushed down by the desktop).
-# $1 = title, $2 = sub text, then the labels. Returns 1 on cancel.
 gz_form() {
     local title="$1" sub="$2" l out n s pages psub
     shift 2
@@ -215,7 +155,6 @@ gz_form() {
         out=$(zenity --forms --title="$GZ_TITLE" --text="$(gz_head "$title" "$psub")" \
               --separator="$GZ_SEP" --ok-label="OK" --cancel-label="Cancel" "${args[@]}") || return 1
 
-        # the extra separator keeps an empty last value (NULL), like cm_split_record
         IFS="$GZ_SEP" read -r -a vals <<< "$out$GZ_SEP"
         if (( ${#vals[@]} != ${#chunk[@]} )); then
             gz_error "The form returned ${#vals[@]} value(s) but ${#chunk[@]} were expected."
@@ -226,13 +165,6 @@ gz_form() {
     return 0
 }
 
-
-# ==========================================================
-#  Pickers
-# ==========================================================
-
-# Lists the databases (name + number of tables). Result in $picked.
-# $1 = title, $2 = sub text, $3 = OK label, $4 = Cancel label
 gz_pick_database() {
     local d n sel
     local -a rows=()
@@ -254,15 +186,12 @@ gz_pick_database() {
     done
 }
 
-# Lists the tables of the connected database. Result in $picked.
-# $1 = title, $2 = sub text, $3 = "valid" (only healthy tables, like Drop/Update)
-#      or "all" (damaged ones too, they are reported when chosen)
 gz_pick_table() {
     local n sel cols recs dir="$DB_ROOT/$current_db"
     local -a rows=()
 
     if [[ "$3" == "valid" ]]; then
-        gz_call load_tables            # warnings about damaged tables stay in GZ_MSG
+        gz_call load_tables
     else
         mapfile -t ORDERED_NAMES < <(list_table_names)
     fi
@@ -270,7 +199,6 @@ gz_pick_table() {
         gz_info "No tables found in '$current_db'. Create one first."; return 1
     fi
 
-    # a damaged table shows "-" (it is reported with a clear error when chosen)
     for n in "${ORDERED_NAMES[@]}"; do
         if [[ -f "$dir/$n.meta" && -f "$dir/$n.data" ]] && meta_is_valid "$dir/$n.meta"; then
             cols=$(grep -c '' "$dir/$n.meta"); recs=$(grep -c '' "$dir/$n.data")
@@ -290,8 +218,6 @@ gz_pick_table() {
     done
 }
 
-# The columns of the chosen table. The positions (0 = first) go into "columns".
-# $1 = one | many   $2 = title   $3 = sub text   $4 = checked at start: TRUE / FALSE (many)
 gz_choose_columns() {
     local mode="$1" title="$2" sub="$3" def="${4:-FALSE}" i mark sel
     local -a rows=() picks=()
@@ -329,7 +255,6 @@ gz_choose_columns() {
     done
 }
 
-# Short text with the structure of the chosen table (for dialog sub texts)
 gz_structure_text() {
     local i mark shown=0
     if (( ${#col_names[@]} == 0 )); then printf '(no columns yet)'; return; fi
@@ -342,11 +267,6 @@ gz_structure_text() {
     done
 }
 
-
-# ==========================================================
-#  WHERE builder (fills the wh_* arrays of where.sh)
-#  Returns 1 if the user cancelled before the first condition is complete.
-# ==========================================================
 gz_where() {
     local i index type op value glob char connector="" sel hint
     local -a ops=() meanings=() rows=() columns=()
@@ -354,7 +274,7 @@ gz_where() {
     wh_col=(); wh_op=(); wh_val=(); wh_glob=(); wh_conn=(); wh_count=0
 
     while true; do
-        # ----- column -----
+
         if ! gz_choose_columns one "WHERE: condition $((wh_count + 1))" "Choose the column to filter by."; then
             if (( wh_count == 0 )); then return 1; fi
             return 0
@@ -362,7 +282,6 @@ gz_where() {
         index="${columns[0]}"
         type="${col_types[index]}"
 
-        # ----- operator -----
         if [[ "$type" == "integer" ]]; then
             ops=("=" "!=" ">" "<" ">=" "<=" "IS NULL" "IS NOT NULL")
             meanings=("equal to" "not equal to" "greater than" "less than" "greater or equal" "less or equal" "value is empty (NULL)" "value is not empty")
@@ -379,7 +298,6 @@ gz_where() {
              --ok-label="Select" --cancel-label="Back" "${rows[@]}") || continue
         [[ -n "$op" ]] || continue
 
-        # ----- value -----
         value=""; glob=""
         if [[ "$op" != "IS "* ]]; then
             hint="Compare '${col_names[index]}' ($type) with:"
@@ -392,7 +310,7 @@ gz_where() {
                 value=$(gz_entry "WHERE ${col_names[index]} $op" "$hint" "$value") || continue 2
                 if [[ -z "$value" ]]; then
                     gz_error "The value cannot be empty. To find empty (NULL) values choose IS NULL or IS NOT NULL."
-                elif [[ "${value^^}" == "NULL" ]]; then
+                elif [[ "${value^^}" == "NULL" && "$type" == "integer" ]]; then
                     gz_error "'NULL' cannot be used as a value to compare with. Choose IS NULL or IS NOT NULL instead."
                 elif ! gz_call validate_value "$value" "$type" "${col_names[index]}"; then
                     gz_fail
@@ -401,7 +319,6 @@ gz_where() {
                 fi
             done
 
-            # LIKE: only % and _ are wildcards (same translation as where.sh)
             if [[ "$op" == *LIKE ]]; then
                 for (( i = 0; i < ${#value}; i++ )); do
                     char="${value:i:1}"
@@ -417,7 +334,6 @@ gz_where() {
         wh_col+=("$index"); wh_op+=("$op"); wh_val+=("$value")
         wh_glob+=("$glob"); wh_conn+=("$connector"); wh_count=$((wh_count + 1))
 
-        # ----- another condition? -----
         gz_confirm "Filter so far:
 $(wh_text)
 
@@ -429,10 +345,6 @@ Add another condition?" "Add condition" "Done" || return 0
     done
 }
 
-
-# ==========================================================
-#  Databases
-# ==========================================================
 gz_create_database() {
     local name="" existing
 
@@ -457,8 +369,6 @@ gz_create_database() {
     fi
 }
 
-# zenity --list always has 2 buttons, so the OK one does something useful:
-# Connect opens the chosen database, Back returns to the main menu.
 gz_list_databases() {
     gz_pick_database "Databases" "Choose a database and press Connect, or press Back." "Connect" "Back" || return
 
@@ -493,10 +403,6 @@ gz_connect_database() {
     current_db=""
 }
 
-
-# ==========================================================
-#  Tables
-# ==========================================================
 gz_create_table() {
     local table="" column="" type i key content="" ok msg out
     local selected_table="" pk_index=0
@@ -504,7 +410,6 @@ gz_create_table() {
 
     gz_call check_database || { gz_fail; return; }
 
-    # table name
     while true; do
         table=$(gz_entry "Create Table" "$GZ_NAME_RULES" "$table") || return
         if ! gz_call validate_name "$table" "Table"; then gz_fail; continue; fi
@@ -513,11 +418,9 @@ gz_create_table() {
     done
     selected_table="$table"
 
-    # columns: one form per column
     while true; do
         msg="Table '$table' - column $(( ${#col_names[@]} + 1 ))"
         if (( ${#col_names[@]} > 0 )); then
-            # the columns added so far, 4 per line so the dialog does not get too wide
             msg+=$'\n'"So far:"
             for (( i = 0; i < ${#col_names[@]}; i++ )); do
                 if (( i % 4 == 0 )); then msg+=$'\n'"  "; else msg+=", "; fi
@@ -550,7 +453,6 @@ gz_create_table() {
 Add another column?" "Add another" "Finish" || break
     done
 
-    # primary key: OPTIONAL (like in the terminal version)
     pk_index=0
     if gz_confirm "Do you want to define a primary key for '$table'?" "Choose primary key" "No primary key"; then
         gz_choose_columns one "Primary Key" "Choose the primary key column of '$table'." || { gz_info "Cancelled. Table '$table' was not created."; return; }
@@ -578,7 +480,7 @@ Add another column?" "Add another" "Finish" || break
 
 gz_list_tables() {
     gz_call check_database || { gz_fail; return; }
-    gz_call load_tables                    # warnings about damaged tables stay in GZ_MSG
+    gz_call load_tables
     if [[ "$GZ_MSG" == *Warning* ]]; then gz_warn "$GZ_MSG"; fi
     gz_pick_table "Tables in $current_db" "Press Close when done." all > /dev/null
 }
@@ -603,10 +505,6 @@ This cannot be undone." "Drop" "Cancel" dialog-warning || { gz_info "Cancelled. 
     fi
 }
 
-
-# ---------- value checking shared by Insert and Update ----------
-# $1 = column position, $2 = value, $3 = .data path to check the primary key
-# for duplicates (empty = do not check). Error text goes into GZ_MSG. Empty = NULL.
 gz_validate_field() {
     local i="$1" value="$2" data="$3" rc
     GZ_MSG=""
@@ -626,15 +524,12 @@ gz_validate_field() {
     return 0
 }
 
-# Label of a column in a form
 gz_label() {
     local l="${col_names[$1]} (${col_types[$1]})"
     if (( $1 + 1 == pk_index )); then l+=" - primary key"; fi
     printf '%s' "$l"
 }
 
-
-# ---------- Insert ----------
 gz_insert() {
     local meta data data_file i count line v
     local -a values=() labels=() rows=() pk_values=() new_lines=()
@@ -644,9 +539,8 @@ gz_insert() {
 
     meta="$DB_ROOT/$current_db/$selected_table.meta"
     data="$DB_ROOT/$current_db/$selected_table.data"
-    data_file="$data"                       # used by load_valid_records (tables.sh)
+    data_file="$data"
 
-    # the table must be complete and healthy before anything is asked (same as insert.sh)
     gz_call load_table_meta "$meta" || { gz_fail; return; }
     gz_call load_valid_records || { gz_fail; return; }
     if ! ins_file_is_complete "$data"; then
@@ -663,7 +557,6 @@ Empty field = NULL (not allowed in the primary key)" \
             "${labels[@]}" || { gz_info "Cancelled. Nothing was inserted."; return; }
         values=("${FORM_VALUES[@]}")
 
-        # check every value; a wrong one is asked again alone (the others are kept)
         for (( i = 0; i < count; i++ )); do
             while ! gz_validate_field "$i" "${values[i]}" "$data"; do
                 v=$(gz_entry "Fix the value" "$GZ_MSG"$'\n\n'"${labels[i]}" "${values[i]}") || { gz_info "Cancelled. Nothing was inserted."; return; }
@@ -671,9 +564,6 @@ Empty field = NULL (not allowed in the primary key)" \
             done
         done
 
-        # check again: things may have changed while the user was typing.
-        # The table must still be healthy, and the table WITH the new record must be valid
-        # (this also finds a primary key that was added by someone else in the meantime).
         gz_call check_database || { gz_fail; return; }
         gz_call load_valid_records || { gz_fail; return; }
         if ! ins_file_is_complete "$data"; then
@@ -693,8 +583,6 @@ Add another record?" "Add another" "Done" || return
     done
 }
 
-
-# ---------- Select ----------
 gz_select() {
     local meta data i line
     local -a columns=() hdr=()
@@ -708,14 +596,12 @@ gz_select() {
     if [[ ! -f "$data" ]]; then gz_error "The data file of table '$selected_table' (.data) is missing."; return; fi
     if [[ ! -r "$data" ]]; then gz_error "The data file of table '$selected_table' (.data) cannot be read."; return; fi
 
-    # SELECT: all columns or a choice
     if ! gz_confirm "Show all columns of '$selected_table'?" "All columns" "Choose columns"; then
         gz_choose_columns many "SELECT: columns" "Tick the columns to show." TRUE || return
     else
         columns=("${!col_names[@]}")
     fi
 
-    # WHERE: optional
     wh_count=0
     if gz_confirm "Do you want to filter the results (WHERE)?" "Add a filter" "No filter"; then
         gz_where || { wh_count=0; gz_info "No filter applied."; }
@@ -746,8 +632,6 @@ $(query_text)"
     fi
 }
 
-
-# ---------- Delete ----------
 gz_delete() {
     local meta_file data_file deleted_count mode before sel
     local rows=() pk_values=() kept_rows=() REC=() columns=()
@@ -786,7 +670,6 @@ gz_delete() {
 Delete $deleted_count record(s) from '$selected_table' permanently?" "Delete" "Cancel" dialog-warning ||
         { gz_info "Cancelled. Nothing was deleted."; return; }
 
-    # check again: the file may have changed while the user was answering
     gz_call check_database || { gz_fail; return; }
     gz_call load_valid_records || { gz_fail; return; }
     dr_split_rows "$mode"
@@ -798,11 +681,6 @@ Delete $deleted_count record(s) from '$selected_table' permanently?" "Delete" "C
     gz_info "$deleted_count record(s) deleted from table '$selected_table'."
 }
 
-
-# ---------- Update ----------
-
-# Columns -> new values -> WHERE -> confirm -> save.
-# Returns 0 if saved, 1 if the user went back (or the save failed).
 gz_update_records() {
     local i r k v new_line msg
     local -a labels=()
@@ -810,7 +688,6 @@ gz_update_records() {
     while true; do
         gz_choose_columns many "UPDATE: columns" "Tick the columns to change." FALSE || return 1
 
-        # new values (one form field per chosen column)
         labels=()
         for i in "${columns[@]}"; do labels+=("$(gz_label "$i")"); done
         gz_form "New values for '$selected_table'" "Leave a field EMPTY to set that column to NULL
@@ -828,7 +705,6 @@ gz_update_records() {
             k=$((k + 1))
         done
 
-        # WHERE: asked again until some records match
         while true; do
             gz_where || continue 2
             match_rows=()
@@ -856,7 +732,6 @@ $(wh_text)"; continue
             break
         done
 
-        # build the new lines (the file is not touched yet)
         changed_rows=0
         new_rows=("${rows[@]}")
         for r in "${match_rows[@]}"; do
@@ -876,7 +751,7 @@ $(wh_text)"; continue
         fi
 
         msg="${#match_rows[@]} record(s) match, $changed_rows will change:"$'\n'
-        for i in "${columns[@]}"; do msg+="  ${col_names[i]} -> ${NEWREC[i]:-NULL}"$'\n'; done
+        for i in "${columns[@]}"; do msg+="  ${col_names[i]} = ${NEWREC[i]:-NULL}"$'\n'; done
         msg+=$'\n'"$(wh_text)"$'\n\n'"Save these changes?"
         gz_confirm "$msg" "Save" "Cancel" || { gz_info "Cancelled. Nothing was changed."; continue; }
 
@@ -900,7 +775,7 @@ gz_update() {
 
         while true; do
             gz_call check_database || { gz_fail; break; }
-            gz_call load_valid_records || { gz_fail; break; }    # read again: always up to date
+            gz_call load_valid_records || { gz_fail; break; }
             if (( ${#rows[@]} == 0 )); then
                 gz_info "Table '$selected_table' has no records. Insert some records first."; break
             fi
@@ -910,17 +785,12 @@ gz_update() {
 
 Run another update on this table?" "Update more" "Done" || return
             else
-                break                                            # back to the table list
+                break
             fi
         done
     done
 }
 
-
-# ---------- Alter ----------
-
-# Asks a NEW column name. $1 = title, $2 = text, $3 = position allowed to keep
-# its own name (rename) or -1. Result in at_new_name.
 gz_ask_new_name() {
     local i taken name=""
     while true; do
@@ -967,7 +837,6 @@ gz_alter_add_column() {
         if (( i < count )); then n_names+=("${col_names[i]}"); n_types+=("${col_types[i]}"); fi
     done
 
-    # the primary key is optional: the first column of an empty table is not a key
     if (( count == 0 )); then n_pk=0
     elif (( pk_index > 0 && p <= pk_index )); then n_pk=$((pk_index + 1))
     else n_pk=$pk_index
@@ -1104,7 +973,6 @@ gz_alter_change_pk() {
 
     gz_call load_valid_records || { gz_fail; return; }
 
-    # the new key: no NULL, no duplicates
     for (( r = 0; r < ${#rows[@]}; r++ )); do
         cm_split_record "${rows[r]}"
         v="${REC[idx]}"
@@ -1139,7 +1007,6 @@ gz_alter_rename_table() {
         new=$(gz_entry "Rename Table" "New name for table '$old'."$'\n\n'"$GZ_NAME_RULES" "$new") || return
         if ! gz_call validate_name "$new" "Table"; then gz_fail; continue; fi
         if [[ "$new" == "$old" ]]; then gz_error "The new name is the same as the old one."; continue; fi
-        # a change of letter case only (students -> Students) is allowed
         if [[ "${new,,}" != "${old,,}" ]]; then
             gz_call table_name_is_free "$new" || { gz_fail; continue; }
         fi
@@ -1156,7 +1023,6 @@ gz_alter_rename_table() {
         gz_info "Table '$old' renamed to '$new'."
         return
     fi
-    # the .meta could not be renamed: give the .data its old name back
     if mv -- "$dir/$new.data" "$dir/$old.data" 2>/dev/null; then
         gz_error "Failed to rename table '$old'. Nothing was changed."
     else
@@ -1176,8 +1042,6 @@ gz_alter() {
         meta="$DB_ROOT/$current_db/$selected_table.meta"
         data_file="$DB_ROOT/$current_db/$selected_table.data"
 
-        # read the structure again each round. A .meta with no text = a table with
-        # no columns yet: allowed (Add Column gives it its first column).
         if [[ -f "$meta" ]] && ! grep -q '[^[:space:]]' "$meta"; then
             col_names=(); col_types=(); pk_index=0; has_pk=0
         else
@@ -1208,10 +1072,6 @@ gz_alter() {
     done
 }
 
-
-# ==========================================================
-#  Menus
-# ==========================================================
 gz_database_menu() {
     local sel
 
@@ -1241,7 +1101,6 @@ gz_database_menu() {
             alter)  gz_alter ;;
         esac
 
-        # the database folder may have disappeared
         if [[ ! -d "$DB_ROOT/$current_db" ]]; then
             gz_error "Database '$current_db' no longer exists."; break
         fi
