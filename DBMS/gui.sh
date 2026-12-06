@@ -14,6 +14,9 @@
 #  variables) and keeps what it prints in $GZ_MSG, which is shown in a dialog.
 #  Every dialog that is cancelled (Cancel / Esc / window closed) = go back.
 #
+#  File permissions are NOT managed by the program: the normal Linux
+#  permissions of the current user (umask) apply.
+#
 #  Needs: bash 4.4+, zenity, a graphical session (DISPLAY / WAYLAND_DISPLAY).
 # ==========================================================
 
@@ -37,15 +40,10 @@ fi
 for file in validation.sh common.sh databases.sh tables.sh insert.sh list_drop.sh where.sh update_rows.sh select.sh alter_table.sh delete_rows.sh; do
     path="$SCRIPT_DIR/$file"
     [[ -f "$path" ]] || { echo "Error: $file not found next to gui.sh." >&2; exit 1; }
-    if [[ ! -r "$path" ]]; then
-        chmod u+r -- "$path" 2>/dev/null && [[ -r "$path" ]] ||
-            { echo "Error: Could not add 'r' permission on '$path'." >&2; exit 1; }
-    fi
     source "$path" || { echo "Error: Failed to load $file." >&2; exit 1; }
 done
 
 if [[ ! -d "$DB_ROOT" ]]; then
-    ensure_permission "$SCRIPT_DIR" wx > /dev/null || exit 1
     mkdir -p "$DB_ROOT" || { echo "Error: Failed to create '$DB_ROOT'." >&2; exit 1; }
 fi
 
@@ -239,7 +237,6 @@ gz_pick_database() {
     local d n sel
     local -a rows=()
 
-    gz_call ensure_permission "$DB_ROOT" rx || { gz_fail; return 1; }
     load_databases
     if (( ${#ORDERED_NAMES[@]} == 0 )); then
         gz_info "No databases found. Create one first."; return 1
@@ -439,13 +436,12 @@ Add another condition?" "Add condition" "Done" || return 0
 gz_create_database() {
     local name="" existing
 
-    gz_call ensure_permission "$DB_ROOT" rwx || { gz_fail; return; }
     while true; do
         name=$(gz_entry "Create Database" "$GZ_NAME_RULES" "$name") || return
         if ! gz_call validate_name "$name" "Database"; then gz_fail; continue; fi
 
         load_databases
-        existing="${VALID_NAMES[${name,,}]}"
+        existing=$(find_listed_name "$name")
         if [[ "$existing" == "$name" ]]; then
             gz_error "Database '$name' already exists."; continue
         elif [[ -n "$existing" ]]; then
@@ -465,7 +461,6 @@ gz_create_database() {
 # Connect opens the chosen database, Back returns to the main menu.
 gz_list_databases() {
     gz_pick_database "Databases" "Choose a database and press Connect, or press Back." "Connect" "Back" || return
-    gz_call ensure_permission "$DB_ROOT/$picked" rwx || { gz_fail; return; }
 
     current_db="$picked"
     gz_database_menu
@@ -482,9 +477,6 @@ gz_drop_database() {
 
 This cannot be undone." "Drop" "Cancel" dialog-warning || { gz_info "Cancelled. Nothing was deleted."; return; }
 
-    gz_call ensure_permission "$DB_ROOT" wx || { gz_fail; return; }
-    gz_call ensure_permission "$DB_ROOT/$existing" rwx || { gz_fail; return; }
-
     rm -rf -- "$DB_ROOT/$existing" 2>/dev/null
     if [[ -e "$DB_ROOT/$existing" ]]; then
         gz_error "Failed to drop database '$existing'."
@@ -495,7 +487,6 @@ This cannot be undone." "Drop" "Cancel" dialog-warning || { gz_info "Cancelled. 
 
 gz_connect_database() {
     gz_pick_database "Connect To Database" "Choose the database to open." "Connect" "Back" || return
-    gz_call ensure_permission "$DB_ROOT/$picked" rwx || { gz_fail; return; }
 
     current_db="$picked"
     gz_database_menu
@@ -559,9 +550,12 @@ gz_create_table() {
 Add another column?" "Add another" "Finish" || break
     done
 
-    # primary key
-    gz_choose_columns one "Primary Key" "Choose the primary key column of '$table'." || { gz_info "Cancelled. Table '$table' was not created."; return; }
-    pk_index=$(( columns[0] + 1 ))
+    # primary key: OPTIONAL (like in the terminal version)
+    pk_index=0
+    if gz_confirm "Do you want to define a primary key for '$table'?" "Choose primary key" "No primary key"; then
+        gz_choose_columns one "Primary Key" "Choose the primary key column of '$table'." || { gz_info "Cancelled. Table '$table' was not created."; return; }
+        pk_index=$(( columns[0] + 1 ))
+    fi
 
     for (( i = 0; i < ${#col_names[@]}; i++ )); do
         if (( i + 1 == pk_index )); then key="yes"; else key="no"; fi
@@ -572,7 +566,11 @@ Add another column?" "Add another" "Finish" || break
     gz_call table_name_is_free "$table" || { gz_fail; return; }
 
     if save_table "$table" "$content"; then
-        gz_info "Table '$table' created with ${#col_names[@]} column(s)."
+        if (( pk_index > 0 )); then
+            gz_info "Table '$table' created with ${#col_names[@]} column(s) and primary key '${col_names[pk_index - 1]}'."
+        else
+            gz_info "Table '$table' created with ${#col_names[@]} column(s), without a primary key."
+        fi
     else
         gz_error "Failed to create table '$table'."
     fi
@@ -638,19 +636,20 @@ gz_label() {
 
 # ---------- Insert ----------
 gz_insert() {
-    local meta data i count line rc old_size v
-    local -a values=() labels=()
+    local meta data data_file i count line v
+    local -a values=() labels=() rows=() pk_values=() new_lines=()
 
     gz_call check_database || { gz_fail; return; }
     gz_pick_table "Insert Into Table" "Choose the table." all || return
 
     meta="$DB_ROOT/$current_db/$selected_table.meta"
     data="$DB_ROOT/$current_db/$selected_table.data"
+    data_file="$data"                       # used by load_valid_records (tables.sh)
 
+    # the table must be complete and healthy before anything is asked (same as insert.sh)
     gz_call load_table_meta "$meta" || { gz_fail; return; }
-    if [[ ! -f "$data" ]]; then gz_error "The data file of table '$selected_table' (.data) is missing."; return; fi
-    gz_call ensure_permission "$data" rw || { gz_fail; return; }
-    if [[ -s "$data" && -n "$(tail -c 1 "$data")" ]]; then
+    gz_call load_valid_records || { gz_fail; return; }
+    if ! ins_file_is_complete "$data"; then
         gz_error "The data file of '$selected_table' is damaged (the last record has no line ending)."; return
     fi
 
@@ -659,7 +658,7 @@ gz_insert() {
 
     while true; do
         gz_form "Insert Into '$selected_table'" "integer = whole number (e.g. 15, -3)
-string = text, no ':' and no space at the start or end
+string = text, no ':' (spaces are allowed, also at the start or end)
 Empty field = NULL (not allowed in the primary key)" \
             "${labels[@]}" || { gz_info "Cancelled. Nothing was inserted."; return; }
         values=("${FORM_VALUES[@]}")
@@ -672,21 +671,23 @@ Empty field = NULL (not allowed in the primary key)" \
             done
         done
 
-        # check again: things may have changed while the user was typing
+        # check again: things may have changed while the user was typing.
+        # The table must still be healthy, and the table WITH the new record must be valid
+        # (this also finds a primary key that was added by someone else in the meantime).
         gz_call check_database || { gz_fail; return; }
-        if [[ ! -f "$data" ]]; then gz_error "The data file of table '$selected_table' (.data) is missing. Nothing was inserted."; return; fi
-        gz_call ensure_permission "$data" rw || { gz_fail; return; }
-        pk_exists "$data" "$pk_index" "${values[pk_index - 1]}"; rc=$?
-        gz_call report_pk_check "$rc" "${values[pk_index - 1]}" || { gz_fail; return; }
-
+        gz_call load_valid_records || { gz_fail; return; }
+        if ! ins_file_is_complete "$data"; then
+            gz_error "The data file of '$selected_table' is damaged (the last record has no line ending). Nothing was inserted."; return
+        fi
         line=$(IFS=:; printf '%s' "${values[*]}")
-        old_size=$(stat -c %s -- "$data")
-        if printf '%s\n' "$line" >> "$data" 2>/dev/null; then
+        new_lines=("${rows[@]}" "$line")
+        gz_call check_records new_lines || { gz_fail; return; }
+
+        if cm_append_line "$data" "$line"; then
             gz_confirm "Record inserted into '$selected_table'.
 
 Add another record?" "Add another" "Done" || return
         else
-            truncate -s "$old_size" -- "$data" 2>/dev/null
             gz_error "Failed to write to '$selected_table'. Nothing was inserted."; return
         fi
     done
@@ -705,7 +706,7 @@ gz_select() {
     data="$DB_ROOT/$current_db/$selected_table.data"
     gz_call load_table_meta "$meta" || { gz_fail; return; }
     if [[ ! -f "$data" ]]; then gz_error "The data file of table '$selected_table' (.data) is missing."; return; fi
-    gz_call ensure_permission "$data" r || { gz_fail; return; }
+    if [[ ! -r "$data" ]]; then gz_error "The data file of table '$selected_table' (.data) cannot be read."; return; fi
 
     # SELECT: all columns or a choice
     if ! gz_confirm "Show all columns of '$selected_table'?" "All columns" "Choose columns"; then
@@ -758,7 +759,7 @@ gz_delete() {
     data_file="$DB_ROOT/$current_db/$selected_table.data"
 
     gz_call load_table_meta "$meta_file" || { gz_fail; return; }
-    gz_call cm_load_records || { gz_fail; return; }
+    gz_call load_valid_records || { gz_fail; return; }
     if (( ${#rows[@]} == 0 )); then gz_info "Table '$selected_table' has no records. Nothing to delete."; return; fi
 
     sel=$(gz_menu "Delete From '$selected_table'" "${#rows[@]} record(s) in the table." \
@@ -787,7 +788,7 @@ Delete $deleted_count record(s) from '$selected_table' permanently?" "Delete" "C
 
     # check again: the file may have changed while the user was answering
     gz_call check_database || { gz_fail; return; }
-    gz_call cm_load_records || { gz_fail; return; }
+    gz_call load_valid_records || { gz_fail; return; }
     dr_split_rows "$mode"
     if (( ${#rows[@]} != before )); then
         gz_error "The table '$selected_table' changed while you were answering. Nothing was deleted."; return
@@ -899,7 +900,7 @@ gz_update() {
 
         while true; do
             gz_call check_database || { gz_fail; break; }
-            gz_call cm_load_records || { gz_fail; break; }       # read again: always up to date
+            gz_call load_valid_records || { gz_fail; break; }    # read again: always up to date
             if (( ${#rows[@]} == 0 )); then
                 gz_info "Table '$selected_table' has no records. Insert some records first."; break
             fi
@@ -958,7 +959,7 @@ gz_alter_add_column() {
         [[ -n "$p" ]] || return
     fi
 
-    gz_call cm_load_records || { gz_fail; return; }
+    gz_call load_valid_records || { gz_fail; return; }
 
     n_names=(); n_types=()
     for (( i = 0; i <= count; i++ )); do
@@ -966,8 +967,9 @@ gz_alter_add_column() {
         if (( i < count )); then n_names+=("${col_names[i]}"); n_types+=("${col_types[i]}"); fi
     done
 
-    if (( count == 0 )); then n_pk=1
-    elif (( p <= pk_index )); then n_pk=$((pk_index + 1))
+    # the primary key is optional: the first column of an empty table is not a key
+    if (( count == 0 )); then n_pk=0
+    elif (( pk_index > 0 && p <= pk_index )); then n_pk=$((pk_index + 1))
     else n_pk=$pk_index
     fi
 
@@ -983,7 +985,7 @@ gz_alter_add_column() {
     done
 
     if (( count == 0 )); then
-        sel="Add column '$at_new_name' ($type) as the first column. It will be the primary key."
+        sel="Add column '$at_new_name' ($type) as the first column of the table."
     else
         sel="Add column '$at_new_name' ($type) at position $p. ${#rows[@]} existing record(s) will get NULL."
     fi
@@ -1007,14 +1009,14 @@ gz_alter_drop_column() {
     if (( idx + 1 == pk_index )); then
         gz_error "'$name' is the primary key and cannot be dropped. Change the primary key first."; return
     fi
-    gz_call cm_load_records || { gz_fail; return; }
+    gz_call load_valid_records || { gz_fail; return; }
 
     n_names=(); n_types=()
     for (( i = 0; i < ${#col_names[@]}; i++ )); do
         if (( i != idx )); then n_names+=("${col_names[i]}"); n_types+=("${col_types[i]}"); fi
     done
     n_pk=$pk_index
-    if (( idx + 1 < pk_index )); then n_pk=$((pk_index - 1)); fi
+    if (( pk_index > 0 && idx + 1 < pk_index )); then n_pk=$((pk_index - 1)); fi
 
     new_rows=()
     for (( r = 0; r < ${#rows[@]}; r++ )); do
@@ -1062,7 +1064,7 @@ gz_alter_change_type() {
     idx="${columns[0]}"; name="${col_names[idx]}"; old_type="${col_types[idx]}"
     if [[ "$old_type" == "integer" ]]; then new_type="string"; else new_type="integer"; fi
 
-    gz_call cm_load_records || { gz_fail; return; }
+    gz_call load_valid_records || { gz_fail; return; }
 
     if [[ "$new_type" == "integer" ]]; then
         for (( r = 0; r < ${#rows[@]}; r++ )); do
@@ -1087,15 +1089,20 @@ gz_alter_change_type() {
 }
 
 gz_alter_change_pk() {
-    local idx name r v dup
+    local idx name r v dup sub q
     local -a values=() n_names n_types
     local n_pk
 
-    gz_choose_columns one "Change Primary Key" "Current primary key: ${col_names[pk_index - 1]}. Choose the new one." || return
+    if (( pk_index > 0 )); then
+        sub="Current primary key: ${col_names[pk_index - 1]}. Choose the new one."
+    else
+        sub="This table has no primary key. The column you choose will become the primary key."
+    fi
+    gz_choose_columns one "Change Primary Key" "$sub" || return
     idx="${columns[0]}"; name="${col_names[idx]}"
     if (( idx + 1 == pk_index )); then gz_info "'$name' is already the primary key. Nothing was changed."; return; fi
 
-    gz_call cm_load_records || { gz_fail; return; }
+    gz_call load_valid_records || { gz_fail; return; }
 
     # the new key: no NULL, no duplicates
     for (( r = 0; r < ${#rows[@]}; r++ )); do
@@ -1115,7 +1122,12 @@ gz_alter_change_pk() {
 
     n_names=("${col_names[@]}"); n_types=("${col_types[@]}"); n_pk=$((idx + 1))
 
-    gz_confirm "Make '$name' the primary key (instead of '${col_names[pk_index - 1]}')?" "Change" "Cancel" || { gz_info "Cancelled. Nothing was changed."; return; }
+    if (( pk_index > 0 )); then
+        q="Make '$name' the primary key (instead of '${col_names[pk_index - 1]}')?"
+    else
+        q="Make '$name' the primary key?"
+    fi
+    gz_confirm "$q" "Change" "Cancel" || { gz_info "Cancelled. Nothing was changed."; return; }
     gz_call at_save 0 || { gz_fail; return; }
     gz_info "'$name' is now the primary key of '$selected_table'."
 }
@@ -1167,12 +1179,11 @@ gz_alter() {
         # read the structure again each round. A .meta with no text = a table with
         # no columns yet: allowed (Add Column gives it its first column).
         if [[ -f "$meta" ]] && ! grep -q '[^[:space:]]' "$meta"; then
-            col_names=(); col_types=(); pk_index=0
+            col_names=(); col_types=(); pk_index=0; has_pk=0
         else
             gz_call load_table_meta "$meta" || { gz_fail; return; }
         fi
         if [[ ! -f "$data_file" ]]; then gz_error "The data file of table '$selected_table' (.data) is missing."; return; fi
-        gz_call ensure_permission "$data_file" rw || { gz_fail; return; }
 
         sel=$(gz_menu "Alter Table: $selected_table" "$(gz_structure_text)" \
               add    "➕  Add Column"            "At any position, old records get NULL" \

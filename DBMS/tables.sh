@@ -3,7 +3,7 @@
 #  Table operations for the connected database
 #  This file is loaded by main.sh with "source", so it can use:
 #    DB_ROOT, current_db, read_menu_choice, validate_name, validate_value,
-#    ensure_permission, MAX_NAME_LEN, pick_from_list, print_names,
+#    MAX_NAME_LEN, pick_from_list, print_names,
 #    ORDERED_NAMES                                              (validation.sh)
 #    cm_ask_yes_no, cm_choose_columns, cm_split_record          (common.sh)
 #
@@ -19,16 +19,10 @@
 #  Delete From Table in delete_rows.sh.
 #  Any error prints a message and goes back to the Database Menu.
 #
-#  PERMISSIONS
-#    The table files are read-only (READONLY_MODE = 444) between operations.
-#    - Select / List only CHECK what they need (read on files, execute on
-#      folders). They never run chmod.
-#    - Create / Update / Delete / Alter replace a file by moving a new file
-#      over it. That needs write permission on the FOLDER only, so the table
-#      files are never made writable. The new file is made 444 before the move.
-#    - Insert adds to the end of the .data file, so that one file is made
-#      writable (u+w) only for the append and set back to 444 right after.
-#    - Drop needs write permission on the folder only.
+#  FILES
+#    Update / Delete / Alter replace a file by moving a new file over it.
+#    Insert adds to the end of the .data file. The program never changes
+#    file permissions: the normal permissions of the current user apply.
 #
 #  INTEGRITY
 #    Every write operation calls load_table_meta and load_valid_records first,
@@ -38,7 +32,6 @@
 
 
 MAX_COLUMNS=1017       # same as MySQL (InnoDB)
-READONLY_MODE=444      # permissions of the table files (.meta, .data) between operations
 
 
 # ---------- 1) Create Table ----------
@@ -63,22 +56,13 @@ table_name_is_free() {
     return 1
 }
 
-# The database folder must still exist and can be read (Select, List, ...).
-# It only checks: it never changes a permission.
+# The database folder must still exist (it may have been removed while a menu was open).
+# Used by every operation before it reads or writes a table.
 check_database() {
-    ensure_permission "$DB_ROOT" x || return 1
     if [[ ! -d "$DB_ROOT/$current_db" ]]; then
         echo "Error: Database '$current_db' no longer exists."; return 1
     fi
-    ensure_permission "$DB_ROOT/$current_db" rx
-}
-
-# Same as check_database, and the folder must also allow changes: a file can only
-# be created, replaced or deleted when its FOLDER is writable.
-# Used by every operation that writes: Create, Insert, Update, Delete, Alter, Drop.
-check_database_writable() {
-    check_database || return 1
-    ensure_permission "$DB_ROOT/$current_db" wx
+    return 0
 }
 
 # $1 = table name, $2 = content of the .meta file
@@ -96,8 +80,6 @@ save_table() {
     if ! printf '%s' "$content" > "$tmp_meta" 2>/dev/null; then
         ok=0
     elif ! : > "$tmp_data" 2>/dev/null; then
-        ok=0
-    elif ! chmod u+rwx -- "$tmp_meta" "$tmp_data" 2>/dev/null; then
         ok=0
     fi
 
@@ -135,7 +117,7 @@ create_table() {
 
     echo
     echo "=== Create Table ==="
-    check_database_writable || return
+    check_database || return
 
     echo "Rules: letters, numbers and '_' only, must start with a letter,"
     echo "       max $MAX_NAME_LEN characters, no spaces, no duplicates, no MySQL reserved keywords."
@@ -201,7 +183,7 @@ create_table() {
     done
 
     # check again: things may have changed while the user was typing
-    check_database_writable || return
+    check_database || return
     table_name_is_free "$table" || return
 
     if ! save_table "$table" "$content"; then
@@ -209,16 +191,10 @@ create_table() {
         return
     fi
 
-    # the new files are read-only, like every table file (if that fails, remove the table)
-    if chmod "$READONLY_MODE" -- "$DB_ROOT/$current_db/$table.meta" "$DB_ROOT/$current_db/$table.data" 2>/dev/null; then
-        if (( has_pk == 1 )); then
-            echo "Done: Table '$table' created with primary key '${col_names[pk_index - 1]}'."
-        else
-            echo "Done: Table '$table' created without a primary key."
-        fi
+    if (( has_pk == 1 )); then
+        echo "Done: Table '$table' created with primary key '${col_names[pk_index - 1]}'."
     else
-        rm -f -- "$DB_ROOT/$current_db/$table.meta" "$DB_ROOT/$current_db/$table.data" 2>/dev/null
-        echo "Error: Failed to set the permissions of table '$table'. The table was not created."
+        echo "Done: Table '$table' created without a primary key."
     fi
 }
 
@@ -270,7 +246,9 @@ load_table_meta() {
     if [[ ! -f "$meta" ]]; then
         echo "Error: The structure file of table '$selected_table' (.meta) is missing."; return 1
     fi
-    ensure_permission "$meta" r || return 1
+    if [[ ! -r "$meta" ]]; then
+        echo "Error: The structure file of table '$selected_table' (.meta) cannot be read."; return 1
+    fi
 
     while IFS= read -r line || [[ -n "$line" ]]; do
         lineno=$((lineno + 1))
@@ -320,11 +298,15 @@ load_table_meta() {
 #   - every value fits its datatype (an empty value = NULL is fine, except in the primary key)
 #   - the primary key is not empty and not repeated (only when the table has one)
 # Returns 1 (after an error message) at the first problem. It changes nothing.
+#
+# Repeated keys: "seen" is ONE text that holds every primary key found so far, each one
+# between two line breaks:   \nkey1\nkey2\n   A key has no line break (a record is one
+# line), so  *\nkey\n*  finds exactly this key. The key in the pattern is quoted, so it
+# is compared as plain text (spaces count: "a" and "a " are different keys).
 check_records() {
     local -n lines="$1"
-    local n i key msg
+    local n i j key first msg seen=$'\n'
     local -a REC=()
-    local -A seen=()
 
     for (( n = 0; n < ${#lines[@]}; n++ )); do
         cm_split_record "${lines[n]}"
@@ -350,20 +332,26 @@ check_records() {
         done
 
         if (( pk_index > 0 )); then
-            key="k${REC[pk_index - 1]}"
-            if [[ -n "${seen[$key]}" ]]; then
-                echo "Error: Line $((n + 1)) of '$selected_table' repeats the primary key '${REC[pk_index - 1]}' (already on line ${seen[$key]})."
+            key="${REC[pk_index - 1]}"
+            if [[ "$seen" == *$'\n'"$key"$'\n'* ]]; then
+                # find the first line with this key (only needed for the message)
+                first=0
+                for (( j = 0; j < n; j++ )); do
+                    cm_split_record "${lines[j]}"
+                    if [[ "${REC[pk_index - 1]}" == "$key" ]]; then first=$((j + 1)); break; fi
+                done
+                echo "Error: Line $((n + 1)) of '$selected_table' repeats the primary key '$key' (already on line $first)."
                 return 1
             fi
-            seen[$key]=$((n + 1))
+            seen+="$key"$'\n'
         fi
     done
     return 0
 }
 
 # Reads $data_file into "rows" and the primary keys into "pk_values", runs
-# check_records on what it read, and needs READ permission only (the table files
-# are read-only, 444). Used by every operation, the terminal ones and the GUI.
+# check_records on what it read, and needs READ permission only.
+# Used by every operation, the terminal ones and the GUI.
 # The structure (col_names, col_types, pk_index) must be loaded first.
 # pk_values stays empty when the table has no primary key.
 # Returns 1 (after an error message) if the file is missing, unreadable or corrupted.

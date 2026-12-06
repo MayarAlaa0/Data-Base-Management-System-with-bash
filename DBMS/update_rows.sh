@@ -1,11 +1,11 @@
 #!/bin/bash
 # ==========================================================
 #  Update Table  -  Database Menu option 7   (loaded by main.sh with "source")
-#  Uses: check_database, load_table_meta, selected_table, col_names, col_types,
-#        pk_index (tables.sh) | load_tables (list_drop.sh)
+#  Uses: check_database, load_table_meta, load_valid_records, selected_table,
+#        col_names, col_types, pk_index (tables.sh) | load_tables (list_drop.sh)
 #        read_menu_choice, pick_from_list, print_names, validate_value (validation.sh)
 #        wh_ask_conditions, wh_text, wh_row_matches (where.sh)
-#        cm_split_record, cm_ask_yes_no, cm_load_records, cm_choose_columns (common.sh)
+#        cm_split_record, cm_ask_yes_no, cm_choose_columns, cm_save_rows (common.sh)
 #
 #  The records to update are chosen ONLY with a WHERE condition.
 #  The table is not shown and no row number is asked.
@@ -14,6 +14,7 @@
 #  Storage: <table>.data = one record per line, values separated by ':'
 #  NULL = an EMPTY value, for example  105:Mona::6000
 #  ${x:-NULL} means "x, or the word NULL when x is empty".
+#  Spaces in a string value (also at the start or end) are kept as typed.
 #  Keys: 0 = Back,  :q while typing a value = cancel.
 #
 #  Shared variables (declared "local" in update_rows, so nothing leaks out):
@@ -210,28 +211,11 @@ ur_apply_changes() {
 }
 
 
-# Writes new_rows to a temporary file, then mv replaces the .data file in one step.
+# Saves new_rows with cm_save_rows (common.sh): the new data is checked first (types,
+# primary key), written to a temporary file, then mv replaces the .data file in one step.
 # If anything fails, the temporary file is removed and the original is untouched.
 ur_save_record() {
-    local temp_file="$DB_ROOT/$current_db/.$selected_table.data.upd.tmp"
-    local ok=1
-
-    check_database || return 1
-
-    if ! printf '%s\n' "${new_rows[@]}" > "$temp_file" 2>/dev/null; then
-        ok=0
-    elif ! chmod --reference="$data_file" -- "$temp_file" 2>/dev/null; then
-        ok=0
-    elif ! mv -- "$temp_file" "$data_file" 2>/dev/null; then
-        ok=0
-    fi
-
-    if (( ok == 0 )); then
-        rm -f -- "$temp_file" 2>/dev/null
-        echo "Error: Failed to save the data file of '$selected_table'. The original data was not changed."
-        return 1
-    fi
-    return 0
+    cm_save_rows new_rows upd
 }
 
 
@@ -305,7 +289,7 @@ update_rows() {
         # (the file is read again every time, so the table is always up to date)
         while true; do
             check_database || break
-            cm_load_records || break
+            load_valid_records || break
             if (( ${#rows[@]} == 0 )); then
                 echo "Table '$selected_table' has no records. Insert some records first."
                 break

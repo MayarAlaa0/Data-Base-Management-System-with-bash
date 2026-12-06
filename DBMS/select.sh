@@ -4,7 +4,7 @@
 #  Loaded by main.sh with "source". Called from the Database Menu: 5) select_from_table
 #
 #  Uses:
-#    validation.sh  validate_value, ensure_permission
+#    validation.sh  validate_value
 #    common.sh      cm_ask_yes_no, cm_choose_columns, cm_split_record
 #    where.sh       wh_ask_conditions, wh_text, wh_row_matches, wh_count
 #                   (the WHERE part, shared with Update Table)
@@ -212,7 +212,9 @@ select_from_table() {
     if [[ ! -f "$data" ]]; then
         echo "Error: The data file of table '$selected_table' (.data) is missing."; return
     fi
-    ensure_permission "$data" r || return
+    if [[ ! -r "$data" ]]; then
+        echo "Error: The data file of table '$selected_table' (.data) cannot be read."; return
+    fi
 
     choose_select_columns                     # SELECT
     collect_where                             # WHERE

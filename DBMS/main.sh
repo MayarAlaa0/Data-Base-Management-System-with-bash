@@ -3,9 +3,9 @@
 #  Bash Shell Script DBMS  -  START HERE:  bash main.sh
 #
 #  main.sh        this file: setup, Main Menu, program loop
-#  validation.sh  name rules, menu input checking, permissions, value rules
+#  validation.sh  name rules, menu input checking, value rules
 #  common.sh      helpers shared by several files: yes/no question, split a record,
-#                 load the records, choose columns (functions cm_...)
+#                 choose columns (functions cm_...)
 #  databases.sh   Create / List / Connect / Drop Database
 #  tables.sh      Database Menu (after Connect), Create Table, table helpers
 #  insert.sh      Insert Into Table
@@ -14,8 +14,11 @@
 #  update_rows.sh Update Table (one record, or all records that match a WHERE)
 #  select.sh      Select From Table (interactive query builder)
 #  alter_table.sh Alter Table (columns, primary key, table name)
+#  delete_rows.sh Delete From Table
 #
 #  Any error prints a message and goes back to the menu.
+#  File permissions are NOT managed by the program: the normal Linux
+#  permissions of the current user (umask) apply.
 # ==========================================================
 
 # This script's folder. Databases are stored as folders inside it (./databases)
@@ -31,20 +34,11 @@ choice=""          # last valid menu number (set by read_menu_choice)
 for file in validation.sh common.sh databases.sh tables.sh insert.sh list_drop.sh where.sh update_rows.sh select.sh alter_table.sh delete_rows.sh; do
     path="$SCRIPT_DIR/$file"
     [[ -f "$path" ]] || { echo "Error: $file not found next to main.sh."; exit 1; }
-
-    # the file must be readable (ensure_permission is not loaded yet)
-    if [[ ! -r "$path" ]]; then
-        chmod u+r -- "$path" 2>/dev/null && [[ -r "$path" ]] ||
-            { echo "Error: Could not add 'r' permission on '$path' (you may not be its owner)."; exit 1; }
-        echo "Note: Permission was missing, so 'r' permission was added for you on '$path'."
-    fi
-
     source "$path" || { echo "Error: Failed to load $file."; exit 1; }
 done
 
 # Create the databases folder on the first run
 if [[ ! -d "$DB_ROOT" ]]; then
-    ensure_permission "$SCRIPT_DIR" wx || exit 1
     mkdir -p "$DB_ROOT" || { echo "Error: Failed to create '$DB_ROOT'."; exit 1; }
 fi
 
